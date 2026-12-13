@@ -1,0 +1,17 @@
+diff --git a/os/hal/ports/LPC/LLD/UART/hal_serial_lld.c b/os/hal/ports/LPC/LLD/UART/hal_serial_lld.c
+index 638ecb6..bd4d9f5 100644
+--- a/os/hal/ports/LPC/LLD/UART/hal_serial_lld.c
++++ b/os/hal/ports/LPC/LLD/UART/hal_serial_lld.c
+@@ -57,10 +57,8 @@ static const SerialConfig default_config = {
+ static void load(SerialDriver *sdp) {
+   if (&SD1 == sdp) {
+     if (LPC_USART->LSR & USART_LSR_THRE) {
+-      msg_t b;
+-      osalSysLock();
+-      b = oqGetI(&sdp->oqueue);
+-      osalSysUnlock();
++      // The output queue calls its notification hook with the system locked.
++      msg_t b = oqGetI(&sdp->oqueue);
+       if (b >= MSG_OK) {
+         LPC_USART->THR = b;
+       }

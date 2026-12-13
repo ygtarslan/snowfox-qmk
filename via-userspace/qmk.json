@@ -1,0 +1,6 @@
+{
+    "userspace_version": "1.1",
+    "build_targets": [
+        ["kemove/snowfox/v1_5", "via"]
+    ]
+}

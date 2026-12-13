@@ -65,34 +65,32 @@
 #    include "led_matrix.h"
 #endif
 
+static uint32_t via_eeprom_signature(void) {
+#ifdef VIA_EEPROM_SIGNATURE
+    return VIA_EEPROM_SIGNATURE;
+#else
+    const char *date = QMK_BUILDDATE;
+    uint8_t year  = ((date[2] & 0x0F) << 4) | (date[3] & 0x0F);
+    uint8_t month = ((date[5] & 0x0F) << 4) | (date[6] & 0x0F);
+    uint8_t day   = ((date[8] & 0x0F) << 4) | (date[9] & 0x0F);
+    return year | ((uint32_t)month << 8) | ((uint32_t)day << 16);
+#endif
+}
+
 // Can be called in an overriding via_init_kb() to test if keyboard level code usage of
 // EEPROM is invalid and use/save defaults.
 bool via_eeprom_is_valid(void) {
-    char   *p      = QMK_BUILDDATE; // e.g. "2019-11-05-11:29:54"
-    uint8_t magic0 = ((p[2] & 0x0F) << 4) | (p[3] & 0x0F);
-    uint8_t magic1 = ((p[5] & 0x0F) << 4) | (p[6] & 0x0F);
-    uint8_t magic2 = ((p[8] & 0x0F) << 4) | (p[9] & 0x0F);
-
-    uint8_t ee_magic0;
-    uint8_t ee_magic1;
-    uint8_t ee_magic2;
-    nvm_via_read_magic(&ee_magic0, &ee_magic1, &ee_magic2);
-
-    return ee_magic0 == magic0 && ee_magic1 == magic1 && ee_magic2 == magic2;
+    uint8_t low, middle, high;
+    nvm_via_read_magic(&low, &middle, &high);
+    uint32_t stored = low | ((uint32_t)middle << 8) | ((uint32_t)high << 16);
+    return stored == via_eeprom_signature();
 }
 
 // Sets VIA/keyboard level usage of EEPROM to valid/invalid
 // Keyboard level code (eg. via_init_kb()) should not call this
 void via_eeprom_set_valid(bool valid) {
-    if (valid) {
-        char   *p      = QMK_BUILDDATE; // e.g. "2019-11-05-11:29:54"
-        uint8_t magic0 = ((p[2] & 0x0F) << 4) | (p[3] & 0x0F);
-        uint8_t magic1 = ((p[5] & 0x0F) << 4) | (p[6] & 0x0F);
-        uint8_t magic2 = ((p[8] & 0x0F) << 4) | (p[9] & 0x0F);
-        nvm_via_update_magic(magic0, magic1, magic2);
-    } else {
-        nvm_via_update_magic(0xFF, 0xFF, 0xFF);
-    }
+    uint32_t signature = valid ? via_eeprom_signature() : 0xFFFFFFu;
+    nvm_via_update_magic(signature & 0xFF, (signature >> 8) & 0xFF, signature >> 16);
 }
 
 // Override this at the keyboard code level to check
@@ -432,16 +430,19 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             command_data[1] = size & 0xFF;
             break;
         }
-        case id_dynamic_keymap_macro_get_buffer: {
-            uint16_t offset = (command_data[0] << 8) | command_data[1];
-            uint16_t size   = command_data[2]; // size <= 28
-            dynamic_keymap_macro_get_buffer(offset, size, &command_data[3]);
-            break;
-        }
+        case id_dynamic_keymap_macro_get_buffer:
         case id_dynamic_keymap_macro_set_buffer: {
+            if (length < 4 || command_data[2] > length - 4) {
+                *command_id = id_unhandled;
+                break;
+            }
             uint16_t offset = (command_data[0] << 8) | command_data[1];
-            uint16_t size   = command_data[2]; // size <= 28
-            dynamic_keymap_macro_set_buffer(offset, size, &command_data[3]);
+            uint8_t size = command_data[2];
+            if (*command_id == id_dynamic_keymap_macro_get_buffer) {
+                dynamic_keymap_macro_get_buffer(offset, size, &command_data[3]);
+            } else {
+                dynamic_keymap_macro_set_buffer(offset, size, &command_data[3]);
+            }
             break;
         }
         case id_dynamic_keymap_macro_reset: {
@@ -452,16 +453,19 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             command_data[0] = dynamic_keymap_get_layer_count();
             break;
         }
-        case id_dynamic_keymap_get_buffer: {
-            uint16_t offset = (command_data[0] << 8) | command_data[1];
-            uint16_t size   = command_data[2]; // size <= 28
-            dynamic_keymap_get_buffer(offset, size, &command_data[3]);
-            break;
-        }
+        case id_dynamic_keymap_get_buffer:
         case id_dynamic_keymap_set_buffer: {
+            if (length < 4 || command_data[2] > length - 4) {
+                *command_id = id_unhandled;
+                break;
+            }
             uint16_t offset = (command_data[0] << 8) | command_data[1];
-            uint16_t size   = command_data[2]; // size <= 28
-            dynamic_keymap_set_buffer(offset, size, &command_data[3]);
+            uint8_t size = command_data[2];
+            if (*command_id == id_dynamic_keymap_get_buffer) {
+                dynamic_keymap_get_buffer(offset, size, &command_data[3]);
+            } else {
+                dynamic_keymap_set_buffer(offset, size, &command_data[3]);
+            }
             break;
         }
 #ifdef ENCODER_MAP_ENABLE

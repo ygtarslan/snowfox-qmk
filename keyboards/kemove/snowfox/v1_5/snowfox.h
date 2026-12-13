@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#define SNOWFOX_RADIO_SETTINGS 0x53465000u
+#define SNOWFOX_RADIO_SELECTION_BITS 0x07u
+#define SNOWFOX_GAUGE_READY 0x08u
+#define SNOWFOX_GAUGE_PENDING 0x10u
+#define SNOWFOX_GAUGE_MIGRATION_BITS (SNOWFOX_GAUGE_READY | SNOWFOX_GAUGE_PENDING)
+#define SNOWFOX_PROFILE_READY 0x20u
+#define SNOWFOX_RGB_IDLE_SHIFT 6
+#define SNOWFOX_RGB_IDLE_BITS (0x07u << SNOWFOX_RGB_IDLE_SHIFT)
+#define SNOWFOX_SETTINGS_BITS (SNOWFOX_RADIO_SELECTION_BITS | SNOWFOX_GAUGE_MIGRATION_BITS | SNOWFOX_PROFILE_READY | SNOWFOX_RGB_IDLE_BITS)
+
+static inline bool snowfox_settings_valid(uint32_t settings) {
+    return (settings & ~SNOWFOX_SETTINGS_BITS) == SNOWFOX_RADIO_SETTINGS;
+}
+
+#ifdef VIA_ENABLE
+// The VIA keymap owns QMK's user word. Keep the legacy board word and VIA
+// keymap/macro addresses compatible with earlier firmware.
+#    define SNOWFOX_VIA_SETTINGS 0x53460000u
+#    define SNOWFOX_HOST_PROFILES_BITS 0xffu
+#    define SNOWFOX_LABEL_MIGRATION_SHIFT 8
+#    define SNOWFOX_LABEL_MIGRATION_BITS (0x07u << SNOWFOX_LABEL_MIGRATION_SHIFT)
+
+static inline uint32_t snowfox_via_settings(void) {
+    const uint32_t settings = eeconfig_read_user();
+    return (settings & 0xffff0000u) == SNOWFOX_VIA_SETTINGS ? settings : SNOWFOX_VIA_SETTINGS;
+}
+#endif
+
+#define SNOWFOX_HOST_PROFILE_COUNT 4
+void snowfox_profiles_init(void);
+void snowfox_profile_select(uint8_t layer);
+uint8_t snowfox_host_profile_get(uint8_t host);
+bool snowfox_host_profile_set(uint8_t host, uint8_t preference);
+
+enum snowfox_layers {
+    SNOWFOX_WINDOWS,
+    SNOWFOX_MAC,
+    SNOWFOX_F_ROW,
+    SNOWFOX_FN,
+};
+
+// VIA exposes the custom keycodes in this order.
+enum snowfox_keycodes {
+    SNOWFOX_BT_1 = QK_KB_0,
+    SNOWFOX_BT_2,
+    SNOWFOX_BT_3,
+    SNOWFOX_RESET,
+    SNOWFOX_BT_LINK,
+    SNOWFOX_BATTERY,
+    SNOWFOX_SCREENSHOT,
+    SNOWFOX_PROFILE_MAC,
+    SNOWFOX_PROFILE_WINDOWS,
+    SNOWFOX_F_ROW_LOCK,
+    SNOWFOX_UPDATE,
+};

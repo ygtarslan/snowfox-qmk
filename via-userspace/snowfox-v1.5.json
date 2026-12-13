@@ -1,0 +1,316 @@
+{
+  "name": "Snowfox 61M",
+  "vendorId": "0x1EA7",
+  "productId": "0x9005",
+  "matrix": {
+    "rows": 8,
+    "cols": 9
+  },
+  "keycodes": [
+    "qmk_rgb_matrix_keycodes"
+  ],
+  "menus": [
+    {
+      "label": "Lighting",
+      "content": [
+        {
+          "label": "RGB Matrix",
+          "content": [
+            {
+              "label": "Brightness",
+              "type": "range",
+              "options": [
+                0,
+                255
+              ],
+              "content": [
+                "id_qmk_rgb_matrix_brightness",
+                3,
+                1
+              ]
+            },
+            {
+              "label": "Effect",
+              "type": "dropdown",
+              "options": [
+                [
+                  "Off",
+                  0
+                ],
+                [
+                  "Solid Color",
+                  1
+                ],
+                [
+                  "Breathing",
+                  2
+                ],
+                [
+                  "Cycle All",
+                  3
+                ],
+                [
+                  "Cycle Left/Right",
+                  4
+                ],
+                [
+                  "Cycle Up/Down",
+                  5
+                ],
+                [
+                  "Rainbow Moving Chevron",
+                  6
+                ],
+                [
+                  "Cycle Out/In",
+                  7
+                ],
+                [
+                  "Cycle Spiral",
+                  8
+                ],
+                [
+                  "Dual Beacon",
+                  9
+                ],
+                [
+                  "Rainbow Beacon",
+                  10
+                ],
+                [
+                  "Raindrops",
+                  11
+                ],
+                [
+                  "Jellybean Raindrops",
+                  12
+                ],
+                [
+                  "Typing Heatmap",
+                  13
+                ],
+                [
+                  "Solid Reactive Simple",
+                  14
+                ],
+                [
+                  "Reactive Multi-Wide",
+                  15
+                ],
+                [
+                  "Splash",
+                  16
+                ],
+                [
+                  "Solid Splash",
+                  17
+                ]
+              ],
+              "content": [
+                "id_qmk_rgb_matrix_effect",
+                3,
+                2
+              ]
+            },
+            {
+              "label": "Effect Speed",
+              "type": "range",
+              "options": [
+                0,
+                255
+              ],
+              "content": [
+                "id_qmk_rgb_matrix_effect_speed",
+                3,
+                3
+              ],
+              "showIf": "{id_qmk_rgb_matrix_effect} > 1"
+            },
+            {
+              "label": "Color",
+              "type": "color",
+              "content": [
+                "id_qmk_rgb_matrix_color",
+                3,
+                4
+              ],
+              "showIf": "{id_qmk_rgb_matrix_effect} != 0"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Power",
+      "content": [
+        {
+          "label": "Battery",
+          "content": [
+            {
+              "label": "RGB idle timeout",
+              "type": "dropdown",
+              "options": [["Off", 1], ["1 minute", 2], ["3 minutes", 0], ["5 minutes", 3], ["10 minutes", 4]],
+              "content": ["snowfox_rgb_idle_timeout", 0, 65]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Connections",
+      "content": [
+        {
+          "label": "Bluetooth",
+          "content": [
+            {
+              "label": "Status",
+              "type": "label",
+              "content": [
+                "snowfox_radio_status",
+                0,
+                48
+              ]
+            },
+            {
+              "label": "Host slot",
+              "type": "dropdown",
+              "options": [
+                [
+                  "Host 1",
+                  1
+                ],
+                [
+                  "Host 2",
+                  2
+                ],
+                [
+                  "Host 3",
+                  3
+                ]
+              ],
+              "content": [
+                "snowfox_radio_slot",
+                0,
+                49
+              ]
+            },
+            {
+              "label": "Pair selected host",
+              "type": "button",
+              "content": [
+                "snowfox_radio_pair",
+                0,
+                50
+              ]
+            },
+            {
+              "label": "Connect selected host",
+              "type": "button",
+              "content": ["snowfox_radio_connect", 0, 52]
+            },
+            {
+              "label": "Disconnect Bluetooth",
+              "type": "button",
+              "content": ["snowfox_radio_disconnect", 0, 53]
+            }
+          ]
+        },
+        {
+          "label": "OS profiles",
+          "content": [
+            {
+              "label": "USB",
+              "type": "dropdown",
+              "options": [["Remember wired layout", 0], ["Mac", 1], ["Windows", 2]],
+              "content": ["snowfox_usb_profile", 0, 54]
+            },
+            {
+              "label": "Bluetooth host 1",
+              "type": "dropdown",
+              "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
+              "content": ["snowfox_bt1_profile", 0, 55]
+            },
+            {
+              "label": "Bluetooth host 2",
+              "type": "dropdown",
+              "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
+              "content": ["snowfox_bt2_profile", 0, 56]
+            },
+            {
+              "label": "Bluetooth host 3",
+              "type": "dropdown",
+              "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
+              "content": ["snowfox_bt3_profile", 0, 57]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "customKeycodes": [
+    {
+      "name": "Snowfox Bluetooth 1",
+      "title": "Tap to connect to host 1, hold for three seconds to pair",
+      "shortName": "BT1"
+    },
+    {
+      "name": "Snowfox Bluetooth 2",
+      "title": "Tap to connect to host 2, hold for three seconds to pair",
+      "shortName": "BT2"
+    },
+    {
+      "name": "Snowfox Bluetooth 3",
+      "title": "Tap to connect to host 3, hold for three seconds to pair",
+      "shortName": "BT3"
+    },
+    {
+      "name": "Snowfox Factory Reset",
+      "title": "Hold for three seconds and release while holding Fn to reset settings",
+      "shortName": "Reset"
+    },
+    {
+      "name": "Snowfox Bluetooth Link",
+      "title": "Connect or disconnect the selected Bluetooth host",
+      "shortName": "Link"
+    },
+    {
+      "name": "Snowfox Battery Gauge",
+      "title": "Hold to show the battery estimate",
+      "shortName": "Battery"
+    },
+    {
+      "name": "Snowfox Screenshot",
+      "title": "Open the screenshot selection tool for the active OS layout",
+      "shortName": "Shot"
+    },
+    {
+      "name": "Snowfox Mac Profile",
+      "title": "Select the Mac layout for the current connection",
+      "shortName": "Mac"
+    },
+    {
+      "name": "Snowfox Windows Profile",
+      "title": "Select the Windows layout for the current connection",
+      "shortName": "Win"
+    },
+    {
+      "name": "Snowfox F-row Lock",
+      "title": "Toggle the number-row F1–F12 lock",
+      "shortName": "F Lock"
+    },
+    {
+      "name": "Snowfox Firmware Update",
+      "title": "Restart into USB firmware update mode",
+      "shortName": "Update"
+    }
+  ],
+  "layouts": {
+    "keymap": [
+      ["0,0", "0,1", "0,2", "0,3", "0,4", "0,5", "0,6", "0,7", "0,8", "5,0", "5,1", "5,2", "5,3", {"w": 2}, "5,4"],
+      [{"w": 1.5}, "1,0", "1,1", "1,2", "1,3", "1,4", "1,5", "1,6", "1,7", "1,8", "6,0", "6,1", "6,2", "7,2", {"w": 1.5}, "6,3"],
+      [{"w": 1.75}, "2,0", "2,1", "2,2", "2,3", "2,4", "2,5", "2,6", "2,7", "2,8", "7,1", "6,4", "7,0", {"w": 2.25}, "7,7"],
+      [{"w": 2.25}, "3,0", "3,2", "3,3", "3,4", "3,5", "3,6", "3,7", "3,8", "7,3", "4,3", "4,4", {"w": 2.75}, "7,4"],
+      [{"w": 1.25}, "4,0", {"w": 1.25}, "4,2", {"w": 1.25}, "4,5", {"w": 6.25}, "5,6", {"w": 1.25}, "5,8", {"w": 1.25}, "5,7", {"w": 1.25}, "4,7", {"w": 1.25}, "6,7"]
+    ]
+  }
+}

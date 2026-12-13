@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "quantum.h"
+#include "bluetooth.h"
+#include "connection.h"
+#include "radio.h"
+#include "snowfox.h"
+#include "usb_main.h"
+#include "usb_util.h"
+
+enum {
+    RADIO_RESET = A23,
+    RADIO_RX = B26,
+    RADIO_TX = B27,
+    STARTUP_MS = 12,
+    RATE_CHANGE_MS = 45,
+    RADIO_SETTLE_MS = 1800,
+    SLOT_SETTLE_MS = 650,
+    DISCONNECT_RETRY_MS = 900,
+    DISCONNECT_TIMEOUT_MS = 2500,
+    PAIR_HOLD_MS = 3000,
+    LINK_TIMEOUT_MS = 12000,
+    PAIR_TIMEOUT_MS = 60000,
+    RETRY_MIN_MS = 3000,
+    RETRY_MAX_MS = 48000,
+    FEEDBACK_MS = 1600,
+    RELEASE_REPEAT_MS = 24,
+    REPORT_QUEUE_SIZE = 8,
+    RX_LIMIT_PER_SCAN = 32,
+};
+
+#define USB_VBUS_PRESENT (1u << 28)
+
+enum phase { RADIO_STARTUP, RADIO_SWITCH_RATE, RADIO_READY };
+enum link_state { LINK_IDLE, LINK_CONNECTING, LINK_START_PAIR, LINK_PAIRING, LINK_CONNECTED, LINK_DISCONNECTING };
+enum radio_action { RADIO_NO_ACTION, RADIO_CONNECT, RADIO_PAIR, RADIO_DISCONNECT };
+enum report_kind { KEYBOARD, CONSUMER, SYSTEM, REPORT_KINDS };
+
+typedef struct {
+    uint8_t kind;
+    uint8_t data[1 + KEYBOARD_REPORT_KEYS];
+} radio_report_t;
+
+static const SerialConfig boot_uart = {.speed = 9600};
+static const SerialConfig report_uart = {.speed = 115200};
+static enum phase phase;
+static enum link_state link;
+static enum radio_action action;
+static uint32_t phase_since;
+static uint32_t link_since;
+static uint32_t retry_since;
+static uint16_t retry_delay = RETRY_MIN_MS;
+static uint8_t current_slot;
+static uint8_t selected_slot;
+static uint8_t addressing_slot;
+static uint8_t host_leds;
+static uint8_t held_slot;
+static bool slot_acknowledged;
+static bool slot_retried;
+static bool disconnect_acknowledged;
+static bool disconnect_needs_event;
+static bool disconnect_retried;
+static bool user_paused;
+static bool handoff_failed;
+static bool restore_selection;
+static uint32_t slot_since;
+static uint32_t feedback_since;
+static uint16_t slot_pressed_at;
+static snowfox_radio_light_t feedback;
+
+static char rx[32];
+static uint8_t rx_size;
+static bool rx_truncated;
+static uint8_t last_event;
+static uint8_t vbus_states_seen;
+static uint16_t rx_bytes;
+static uint16_t tx_bytes;
+static uint16_t keyboard_reports;
+
+static radio_report_t queue[REPORT_QUEUE_SIZE];
+static radio_report_t latest[REPORT_KINDS];
+static uint8_t queue_head;
+static uint8_t queue_size;
+static bool resync;
+static uint8_t repeat_pending;
+static uint16_t repeat_since[REPORT_KINDS];
+
+static bool usb_power_present(void) {
+    return (LPC_USB->DEVCMDSTAT & USB_VBUS_PRESENT) != 0;
+}
+
+static bool wireless_allowed(void) {
+    connection_host_t host = connection_get_host_raw();
+    return host == CONNECTION_HOST_BLUETOOTH ||
+           (host == CONNECTION_HOST_AUTO && !usb_connected_state());
+}
+
+static bool selected_link(void) {
+    return phase == RADIO_READY && link == LINK_CONNECTED && action == RADIO_NO_ACTION && !addressing_slot &&
+           (!selected_slot || selected_slot == current_slot) && !user_paused && !handoff_failed;
+}
+
+static void show_feedback(snowfox_radio_light_t signal) {
+    feedback = signal;
+    feedback_since = timer_read32();
+}
+
+static void save_selection(void) {
+    const uint32_t settings = eeconfig_read_kb();
+#ifdef VIA_ENABLE
+    // Keep an interrupted keymap migration journal intact until VIA can resume it.
+    if (!snowfox_settings_valid(settings)) {
+        return;
+    }
+#endif
+    const uint32_t preferences = settings & (SNOWFOX_SETTINGS_BITS & ~SNOWFOX_RADIO_SELECTION_BITS);
+    eeconfig_update_kb(SNOWFOX_RADIO_SETTINGS | preferences | selected_slot | (user_paused ? 4u : 0u));
+}
+
+static bool uart_send(const uint8_t *packet, uint8_t length) {
+    // All-or-nothing UART enqueue. A partial AT/HID packet breaks framing.
+    chSysLock();
+    bool accepted = oqGetEmptyI(&SD1.oqueue) >= length;
+    if (accepted) {
+        sdWriteI(&SD1, packet, length);
+        tx_bytes += length;
+    }
+    chSysUnlock();
+    return accepted;
+}
+
+#define SEND_COMMAND(command) uart_send((const uint8_t *)(command), sizeof(command) - 1)
+
+static void queue_report(radio_report_t report) {
+    if (queue_size == REPORT_QUEUE_SIZE) {
+        queue_head = 0;
+        queue_size = 0;
+        resync = true;
+        return;
+    }
+    queue[(queue_head + queue_size) % REPORT_QUEUE_SIZE] = report;
+    ++queue_size;
+}
+
+static void reset_reports(void) {
+    queue_head = 0;
+    queue_size = 0;
+    repeat_pending = 0;
+    for (uint8_t i = 0; i < REPORT_KINDS; ++i) {
+        latest[i] = (radio_report_t){.kind = i};
+    }
+    resync = link == LINK_CONNECTED;
+}
+
+static void service_reports(void) {
+    static const uint8_t payload_size[] = {7, 6, 1};
+    if (resync) {
+        resync = false;
+        queue_head = 0;
+        queue_size = 0;
+        for (uint8_t i = 0; i < REPORT_KINDS; ++i) {
+            queue_report((radio_report_t){.kind = i});
+            queue_report(latest[i]);
+        }
+    }
+
+    for (uint8_t kind = 0; kind < REPORT_KINDS; ++kind) {
+        if ((repeat_pending & (1u << kind)) && timer_elapsed(repeat_since[kind]) >= RELEASE_REPEAT_MS) {
+            repeat_pending &= ~(1u << kind);
+            queue_report(latest[kind]);
+        }
+    }
+
+    if (!queue_size) {
+        return;
+    }
+
+    const radio_report_t *report = &queue[queue_head];
+    uint8_t frame[15] = {'A', 'T', '+', 'H', 'I', 'D', '=', report->kind + 1};
+    memcpy(frame + 8, report->data, payload_size[report->kind]);
+    if (uart_send(frame, 8 + payload_size[report->kind])) {
+        queue_head = (queue_head + 1) % REPORT_QUEUE_SIZE;
+        --queue_size;
+    }
+}
+
+static void change_link(enum link_state next) {
+    if (link == next) {
+        return;
+    }
+    enum link_state previous = link;
+    link = next;
+    link_since = timer_read32();
+    if (next == LINK_CONNECTED || previous == LINK_CONNECTED) {
+        host_leds = 0;
+        reset_reports();
+    }
+    if (next == LINK_CONNECTED) {
+        retry_delay = RETRY_MIN_MS;
+        if (selected_link()) {
+            show_feedback(RADIO_LIGHT_CONNECTED);
+        }
+    } else if (next == LINK_IDLE) {
+        retry_since = link_since;
+    }
+}
+
+static int hex_digit(char input) {
+    if (input >= '0' && input <= '9') {
+        return input - '0';
+    }
+    if ((input | 0x20) >= 'a' && (input | 0x20) <= 'f') {
+        return (input | 0x20) - 'a' + 10;
+    }
+    return -1;
+}
+
+static int hex_field(const char *text) {
+    int value = 0;
+    uint8_t digits = 0;
+    // The factory radio can zero-pad byte values to four hexadecimal digits.
+    for (; *text; ++text) {
+        int digit = hex_digit(*text);
+        if (digit < 0 || ++digits > 4 || value > 0x0F) {
+            return -1;
+        }
+        value = value * 16 + digit;
+    }
+    return digits ? value : -1;
+}
+
+static void radio_line(const char *line) {
+    if (!strcmp(line, "OK")) {
+        if (addressing_slot) {
+            slot_acknowledged = true;
+        }
+        if (link == LINK_DISCONNECTING) {
+            disconnect_acknowledged = true;
+        }
+    } else if (!strncmp(line, "+KEYBOARD:", 10)) {
+        uint8_t slot = line[10] - '0';
+        if (slot >= 1 && slot <= 3 && !line[11]) {
+            current_slot = slot;
+            if (addressing_slot) {
+                slot_acknowledged = slot == addressing_slot;
+            }
+        }
+    } else if (!strncmp(line, "+LEDPAGE:", 9)) {
+        int value = hex_field(line + 9);
+        if (value >= 0) {
+            host_leds = value;
+        }
+    } else if (!strncmp(line, "+EVENT:", 7)) {
+        int event = hex_field(line + 7);
+        if (event < 0) {
+            return;
+        }
+        last_event = event;
+        if (link == LINK_DISCONNECTING) {
+            if (event == 0x04) {
+                // Paging may have completed just as we sent the disconnect command.
+                disconnect_needs_event = true;
+            }
+            if (event == 0x08 || event == 0x01) {
+                handoff_failed = false;
+                change_link(LINK_IDLE);
+                if (user_paused) {
+                    show_feedback(RADIO_LIGHT_DISCONNECTED);
+                }
+            }
+            return;
+        }
+
+        // A slot selection can briefly reconnect its old bond before discovery starts.
+        if (link == LINK_START_PAIR && event != 0x02) {
+            return;
+        }
+        switch (event) {
+            case 0x01: // Module ready or a connection attempt ended.
+            case 0x08: // Disconnected.
+                if (link != LINK_PAIRING) {
+                    if (link == LINK_CONNECTING && !addressing_slot && action == RADIO_NO_ACTION) {
+                        show_feedback(RADIO_LIGHT_FAILED);
+                    }
+                    change_link(LINK_IDLE);
+                }
+                break;
+            case 0x02:
+                change_link(LINK_PAIRING);
+                break;
+            case 0x04:
+                if (!addressing_slot || slot_acknowledged) {
+                    change_link(LINK_CONNECTED);
+                }
+                break;
+            case 0x40:
+                if (link != LINK_PAIRING) {
+                    change_link(LINK_CONNECTING);
+                }
+                break;
+        }
+    }
+}
+
+static void drain_radio_rx(void) {
+    for (uint8_t count = 0; count < RX_LIMIT_PER_SCAN; ++count) {
+        msg_t value = sdGetTimeout(&SD1, TIME_IMMEDIATE);
+        if (value < 0) {
+            break;
+        }
+        ++rx_bytes;
+        if (value == '\r' || value == '\n') {
+            if (rx_size && !rx_truncated) {
+                rx[rx_size] = '\0';
+                radio_line(rx);
+            }
+            rx_size = 0;
+            rx_truncated = false;
+        } else if (rx_size + 1 < sizeof(rx)) {
+            rx[rx_size++] = value;
+        } else {
+            rx_truncated = true;
+        }
+    }
+}
+
+static void fail_handoff(void) {
+    action = RADIO_NO_ACTION;
+    handoff_failed = true;
+    if (link != LINK_CONNECTED) {
+        change_link(LINK_IDLE);
+    }
+    show_feedback(RADIO_LIGHT_FAILED);
+}
+
+static bool start_disconnect(void) {
+    if (!SEND_COMMAND("AT+DISCONN\r\n")) {
+        return false;
+    }
+    disconnect_needs_event = link == LINK_CONNECTED;
+    disconnect_acknowledged = false;
+    disconnect_retried = false;
+    change_link(LINK_DISCONNECTING);
+    return true;
+}
+
+static bool send_slot_command(uint8_t slot) {
+    uint8_t command[] = "AT+KEYBOARD=1\r\n";
+    command[12] = '0' + slot;
+    if (!uart_send(command, sizeof(command) - 1)) {
+        return false;
+    }
+    addressing_slot = slot;
+    slot_acknowledged = false;
+    slot_since = timer_read32();
+    return true;
+}
+
+static void service_action(void) {
+    if (action == RADIO_DISCONNECT) {
+        if (link == LINK_IDLE && !handoff_failed) {
+            action = RADIO_NO_ACTION;
+            show_feedback(RADIO_LIGHT_DISCONNECTED);
+        } else if (start_disconnect()) {
+            action = RADIO_NO_ACTION;
+        }
+        return;
+    }
+
+    if (handoff_failed || (current_slot != selected_slot && link != LINK_IDLE) ||
+        (action == RADIO_CONNECT && (link == LINK_START_PAIR || link == LINK_PAIRING))) {
+        start_disconnect();
+        return;
+    }
+
+    if (current_slot != selected_slot) {
+        if (send_slot_command(selected_slot)) {
+            slot_retried = false;
+        }
+        return;
+    }
+
+    if (action == RADIO_PAIR) {
+        if (SEND_COMMAND("AT+DISCOVER\r\n")) {
+            action = RADIO_NO_ACTION;
+            change_link(LINK_START_PAIR);
+        }
+        return;
+    }
+
+    if (link == LINK_CONNECTED || link == LINK_CONNECTING) {
+        action = RADIO_NO_ACTION;
+        if (selected_link()) {
+            show_feedback(RADIO_LIGHT_CONNECTED);
+        }
+    } else if (SEND_COMMAND("AT+CONN\r\n")) {
+        action = RADIO_NO_ACTION;
+        retry_delay = RETRY_MIN_MS;
+        change_link(LINK_CONNECTING);
+    }
+}
+
+static void service_link(void) {
+    if (timer_elapsed32(phase_since) < RADIO_SETTLE_MS) {
+        return;
+    }
+    if (link == LINK_DISCONNECTING) {
+        const uint32_t elapsed = timer_elapsed32(link_since);
+        if (!disconnect_needs_event && disconnect_acknowledged && elapsed >= SLOT_SETTLE_MS) {
+            handoff_failed = false;
+            change_link(LINK_IDLE);
+            if (user_paused) {
+                show_feedback(RADIO_LIGHT_DISCONNECTED);
+            }
+        } else if (elapsed >= DISCONNECT_TIMEOUT_MS) {
+            fail_handoff();
+        } else if (!disconnect_retried && elapsed >= DISCONNECT_RETRY_MS && SEND_COMMAND("AT+DISCONN\r\n")) {
+            disconnect_retried = true;
+        }
+        return;
+    }
+
+    if (addressing_slot) {
+        if (timer_elapsed32(slot_since) < SLOT_SETTLE_MS) {
+            return;
+        }
+        if (!slot_acknowledged) {
+            // Retry the same selection to preserve the ordering of later user requests.
+            if (!slot_retried && send_slot_command(addressing_slot)) {
+                slot_retried = true;
+                return;
+            }
+            addressing_slot = 0;
+            fail_handoff();
+            return;
+        }
+        current_slot = addressing_slot;
+        addressing_slot = 0;
+    }
+
+    if (restore_selection && wireless_allowed()) {
+        restore_selection = false;
+        if (current_slot != selected_slot) {
+            action = RADIO_CONNECT;
+        }
+    }
+
+    if (action != RADIO_NO_ACTION) {
+        service_action();
+        return;
+    }
+
+    if (user_paused || handoff_failed) {
+        if (link != LINK_IDLE) {
+            start_disconnect();
+        }
+        return;
+    }
+
+    const uint32_t elapsed = timer_elapsed32(link_since);
+    if ((link == LINK_START_PAIR && elapsed >= LINK_TIMEOUT_MS) ||
+        (link == LINK_PAIRING && elapsed >= PAIR_TIMEOUT_MS)) {
+        if (start_disconnect()) {
+            show_feedback(RADIO_LIGHT_FAILED);
+        }
+        return;
+    }
+    if (link == LINK_CONNECTING && elapsed >= LINK_TIMEOUT_MS) {
+        change_link(LINK_IDLE);
+        show_feedback(RADIO_LIGHT_FAILED);
+    }
+
+    if (link == LINK_IDLE && wireless_allowed() && !restore_selection &&
+        (!selected_slot || selected_slot == current_slot) &&
+        timer_elapsed32(retry_since) >= retry_delay && SEND_COMMAND("AT+CONN\r\n")) {
+        change_link(LINK_CONNECTING);
+        retry_delay = MIN(RETRY_MAX_MS, retry_delay * 2u);
+    }
+}
+
+void bluetooth_init(void) {
+    const uint32_t saved = eeconfig_read_kb();
+    if (snowfox_settings_valid(saved)) {
+        selected_slot = saved & 3u;
+        user_paused = (saved & 4u) != 0;
+        restore_selection = selected_slot && !user_paused;
+    }
+    palSetLineMode(RADIO_RX, MODE_FUNC_ALT2 | MODE_AD_DIGITAL);
+    palSetLineMode(RADIO_TX, MODE_FUNC_ALT2 | MODE_AD_DIGITAL);
+    sdStart(&SD1, &boot_uart);
+    palSetLine(RADIO_RESET);
+    phase_since = timer_read32();
+    retry_since = phase_since;
+    reset_reports();
+}
+
+void bluetooth_task(void) {
+    if (held_slot && timer_elapsed(slot_pressed_at) >= PAIR_HOLD_MS) {
+        snowfox_radio_select(held_slot, true);
+        held_slot = 0;
+    }
+    vbus_states_seen |= usb_power_present() ? 2 : 1;
+    drain_radio_rx();
+
+    if (phase == RADIO_STARTUP) {
+        if (timer_elapsed32(phase_since) >= STARTUP_MS && SEND_COMMAND("AT+UART=115200\r\n")) {
+            phase = RADIO_SWITCH_RATE;
+            phase_since = timer_read32();
+        }
+        return;
+    }
+    if (phase == RADIO_SWITCH_RATE) {
+        if (timer_elapsed32(phase_since) < RATE_CHANGE_MS) {
+            return;
+        }
+        sdStop(&SD1);
+        sdStart(&SD1, &report_uart);
+        rx_size = 0;
+        rx_truncated = false;
+        phase = RADIO_READY;
+        phase_since = timer_read32();
+    }
+
+    if (link == LINK_CONNECTED) {
+        service_reports();
+        if (queue_size || repeat_pending || resync) {
+            return;
+        }
+    }
+    service_link();
+}
+
+bool bluetooth_is_connected(void) {
+    return selected_link() && wireless_allowed();
+}
+
+uint8_t snowfox_radio_connected_slot(void) {
+    return bluetooth_is_connected() ? current_slot : 0;
+}
+
+uint8_t bluetooth_keyboard_leds(void) {
+    return host_leds;
+}
+
+static void submit_radio_report(radio_report_t report, bool repeat) {
+    if (!bluetooth_is_connected()) {
+        return;
+    }
+    if (report.kind == KEYBOARD) {
+        ++keyboard_reports;
+    }
+    latest[report.kind] = report;
+    queue_report(report);
+    repeat_pending &= ~(1u << report.kind);
+    if (repeat) {
+        repeat_pending |= 1u << report.kind;
+        repeat_since[report.kind] = timer_read();
+    }
+}
+
+void bluetooth_send_keyboard(report_keyboard_t *keyboard) {
+    radio_report_t report = {.kind = KEYBOARD, .data = {keyboard->mods}};
+    memcpy(report.data + 1, keyboard->keys, KEYBOARD_REPORT_KEYS);
+
+    const uint8_t *previous = latest[KEYBOARD].data;
+    bool released = previous[0] & ~report.data[0];
+    for (uint8_t i = 1; i < sizeof(report.data) && !released; ++i) {
+        released = previous[i] && !memchr(keyboard->keys, previous[i], KEYBOARD_REPORT_KEYS);
+    }
+    submit_radio_report(report, released);
+}
+
+void bluetooth_send_consumer(uint16_t usage) {
+    submit_radio_report((radio_report_t){.kind = CONSUMER, .data = {usage & 0xFF, usage >> 8}}, usage == 0);
+}
+
+void bluetooth_send_system(uint16_t usage) {
+    submit_radio_report((radio_report_t){.kind = SYSTEM, .data = {usage ? 0x81 : 0}}, usage == 0);
+}
+
+void host_disconnect_active_driver_kb(connection_host_t host) {
+    if (host == CONNECTION_HOST_BLUETOOTH && link == LINK_CONNECTED) {
+        reset_reports();
+    }
+}
+
+void snowfox_radio_select(uint8_t slot, bool pair) {
+    if (slot < 1 || slot > 3) {
+        return;
+    }
+    held_slot = 0;
+    if (selected_link() && slot == current_slot && !pair) {
+        selected_slot = slot;
+        save_selection();
+        show_feedback(RADIO_LIGHT_CONNECTED);
+        return;
+    }
+    reset_reports();
+    selected_slot = slot;
+    user_paused = false;
+    restore_selection = false;
+    action = pair ? RADIO_PAIR : RADIO_CONNECT;
+    save_selection();
+}
+
+void snowfox_radio_connect(void) {
+    snowfox_radio_select(snowfox_radio_slot(), false);
+}
+
+void snowfox_radio_disconnect(void) {
+    reset_reports();
+    held_slot = 0;
+    user_paused = true;
+    restore_selection = false;
+    action = RADIO_DISCONNECT;
+    save_selection();
+}
+
+void snowfox_radio_toggle_link(void) {
+    if (!user_paused && !handoff_failed && (link != LINK_IDLE || action != RADIO_NO_ACTION || addressing_slot)) {
+        snowfox_radio_disconnect();
+    } else {
+        snowfox_radio_connect();
+    }
+}
+
+void snowfox_radio_slot_key(uint8_t slot, bool pressed) {
+    if (pressed) {
+        held_slot = slot;
+        slot_pressed_at = timer_read();
+    } else if (held_slot == slot) {
+        snowfox_radio_select(slot, timer_elapsed(slot_pressed_at) >= PAIR_HOLD_MS);
+        held_slot = 0;
+    }
+}
+
+uint8_t snowfox_radio_slot(void) {
+    if (selected_slot) {
+        return selected_slot;
+    }
+    return current_slot ? current_slot : 1;
+}
+
+const char *snowfox_radio_status(void) {
+    if (phase != RADIO_READY) {
+        return "Starting";
+    }
+    if (link == LINK_DISCONNECTING || action == RADIO_DISCONNECT) {
+        return "Disconnecting";
+    }
+    if (handoff_failed) {
+        return "No radio confirmation";
+    }
+    if (user_paused) {
+        return "Disconnected";
+    }
+    if (addressing_slot || action == RADIO_CONNECT) {
+        return "Switching host";
+    }
+    if (action == RADIO_PAIR) {
+        return "Starting pairing";
+    }
+    switch (link) {
+        case LINK_START_PAIR: return "Starting pairing";
+        case LINK_PAIRING: return "Pairing";
+        case LINK_CONNECTING: return "Connecting";
+        case LINK_CONNECTED:
+            if (!selected_link()) {
+                return "Switching host";
+            }
+            return wireless_allowed() ? "Connected" : "Connected; USB priority";
+        default: return feedback == RADIO_LIGHT_FAILED ? "Connection failed" : "Ready";
+    }
+}
+
+snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
+    if (phase == RADIO_READY && !handoff_failed) {
+        if (link == LINK_PAIRING && !user_paused && action == RADIO_NO_ACTION) {
+            return timer_read() & 128u ? RADIO_LIGHT_DARK : RADIO_LIGHT_PAIRING;
+        }
+        if (action != RADIO_NO_ACTION || addressing_slot || link == LINK_CONNECTING || link == LINK_START_PAIR || link == LINK_DISCONNECTING) {
+            return timer_read() & 256u ? RADIO_LIGHT_DARK : RADIO_LIGHT_CONNECTING;
+        }
+    }
+    if (timer_elapsed32(feedback_since) < FEEDBACK_MS && feedback != RADIO_LIGHT_OFF) {
+        return feedback;
+    }
+    if (!show_selected) {
+        return RADIO_LIGHT_OFF;
+    }
+    if (handoff_failed) {
+        return RADIO_LIGHT_FAILED;
+    }
+    return selected_link() ? RADIO_LIGHT_CONNECTED : user_paused ? RADIO_LIGHT_DISCONNECTED : RADIO_LIGHT_SELECTED;
+}
+
+void snowfox_radio_diagnostics(uint8_t *data) {
+    data[0] = 1; // Reply format version.
+    data[1] = last_event;
+    data[2] = usb_power_present();
+    data[3] = connection_get_host_raw();
+    data[4] = rx_bytes >> 8;
+    data[5] = rx_bytes;
+    data[6] = tx_bytes >> 8;
+    data[7] = tx_bytes;
+    data[8] = keyboard_reports >> 8;
+    data[9] = keyboard_reports;
+    data[10] = vbus_states_seen; // Bit 0 saw VBUS absent. Bit 1 saw VBUS present.
+}
+
+void snowfox_radio_keypress(void) {
+    if (snowfox_radio_usb_suspended() && (USB_DRIVER.status & 2u)) {
+        static uint16_t last_wake;
+        if (!last_wake || timer_elapsed(last_wake) >= 250) {
+            last_wake = timer_read();
+            usbWakeupHost(&USB_DRIVER);
+        }
+    }
+    if (wireless_allowed() && !user_paused && !handoff_failed && link == LINK_IDLE && timer_elapsed32(retry_since) >= RETRY_MIN_MS) {
+        retry_delay = RETRY_MIN_MS;
+    }
+}
+
+bool snowfox_radio_usb_suspended(void) {
+    return usb_power_present() && USB_DRIVER.state == USB_SUSPENDED &&
+           connection_get_host_raw() != CONNECTION_HOST_BLUETOOTH && !bluetooth_is_connected();
+}

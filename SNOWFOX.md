@@ -1,0 +1,294 @@
+# Snowfox 61M v1.5 independent QMK port
+
+The goal is a Snowfox that feels as though it shipped with QMK and VIA. The stock key layout should feel familiar, and VIA edits should persist across ordinary USB reconnects and compatible firmware updates.
+
+The wired milestone starts from upstream QMK commit `b74d9c19d07000d4cb3ebec36ca518b6d1b302df` and its pinned ChibiOS, ChibiOS-Contrib, LUFA and printf dependencies. The board uses QMK's keyboard and VIA stacks, with a board-specific scanner, LPC11U35 EEPROM driver and OpenKemove bootloader handoff. The switch positions and pin map are the hardware data for the confirmed v1.5 board. The VIA build and [local definition](via-userspace/snowfox-v1.5.json) live in QMK External Userspace.
+
+The wired base provides USB typing, the ANSI 61-key layout, the Fn layer, media keys, VIA remaps and macros. The local VIA definition requires one import in the Design tab.
+
+## First hardware run
+
+On 2026-12-13, holding Esc while reconnecting the assembled keyboard entered OpenKemove USB DFU. The v0.1.0 image matched its full flash readback but stalled before USB enumeration. The default ChibiOS scheduler selected a free-running timer, while the LPC11Uxx system timer driver only implements periodic SysTick. The USB startup delay never completed. The Esc procedure recovered DFU, and the previous application and all eight VIA layers were restored and verified.
+
+The v0.1.1 image selects periodic SysTick and the image check verifies that handler in the vector table. Its full application readback matched. macOS registered the wired keyboard and the VIA interface. The owner typed a test message over USB. VIA reported four layers and 16 macro slots, and the physical Fn+B shortcut entered DFU. A temporary remap on an unused layer survived the reboot from DFU. Its original value was restored and read back.
+
+## Wired RGB v0.2.0
+
+The SLED1734x driver programs the two chips from the PCB channel map, sends changed PWM ranges, and lowers the LED sink current at reduced brightness. It disables the drivers after a second of darkness and during USB suspend. Fn indicators follow QMK momentary and layer-tap keys and use the live VIA bindings. Caps Lock has an amber indicator. The indicator keys work with the main lighting switched off.
+
+The v0.2.0 application readback matched. macOS registered the keyboard and VIA. All four VIA layers, layout options and macros matched the pre-flash state. VIA round-trips passed for all 18 effect choices, including Off, and for brightness, speed and color. The lighting menu in the [updated definition](via-userspace/snowfox-v1.5.json) was generated from the compiled QMK effect order. The owner confirmed the blue backlight and that only shortcut keys lit when holding Fn. Coil noise and USB suspend still need comparison on the keyboard.
+
+The v0.2.0 defaults used Fn+Q to toggle the lights, Fn+W/E for effect selection and Fn+T/Y for brightness. v0.3.5 moves these actions to the factory positions.
+
+## Battery diagnostics v0.2.1
+
+The wired diagnostics collect eight conversions from the v1.5 battery-sense input and report the raw average, minimum and maximum, conversion count and USB VBUS status. The ADC powers up only for a diagnostic request. A failed conversion is represented separately from a successful zero count. The [USB reader](tools/snowfox/read_battery.py) uses the same Python HIDAPI environment as the existing VIA tools. Use raw readings under known conditions before deriving a percentage.
+
+The v0.2.1 application readback matched and the VIA keymap, layout options, macros and RGB settings were verified after reboot. With USB VBUS present and the keyboard's power switch off, the first reading was 970 counts. Subsequent requests returned zero with eight completed conversions per request, both at the normal RGB setting and with the main lighting switched off. After the owner turned the keyboard on with USB still connected, repeated requests averaged 579–582 counts, each with eight completed conversions. This establishes that the switch changed the usable reading under USB power. The test did not establish the voltage-to-charge relationship.
+
+## Unplugged battery capture v0.3.4
+
+The v0.3.3 wired baseline on 2026-12-13 started at 1004 counts, then settled at 591–595 counts across nine requests. Each request completed all eight conversions. The first reading and the wired range are both raw diagnostics.
+
+Arm a capture over VIA just before unplugging the keyboard. Leave its power switch on and use it normally. The capture starts when USB data goes inactive, waits six seconds, then discards a warm-up batch. Sampling begins a second later. The capture logs up to 16 batches, with elapsed time, the raw average and range, valid conversion count and the configured RGB brightness. USB reconnect ends the capture. The samples are stored in RAM until the next capture or reset.
+
+For a quick check, run the [USB reader](tools/snowfox/read_battery.py) with `--arm --interval 5`, unplug for about 30 seconds, then reconnect USB and run it with `--capture` to export CSV. For longer sessions, choose an interval between 5 and 3600 seconds. A capture started after a normal full charge and subsequent captures during routine use will show which raw levels are reproducible before choosing gauge thresholds.
+
+The v0.3.4 application readback matched. USB, VIA settings and Bluetooth input were verified. The first unplugged capture contained nine samples at an RGB brightness setting of 80, from 7 to 47 seconds after detaching USB. The raw average settled from 574 to 571 counts with all eight conversions valid in every sample. Immediately after reconnecting USB, three wired requests returned 592 counts. The battery charge level at the time of this test was unknown. The capture establishes how much the ADC reading changes with USB attached on this unit under these conditions.
+
+## Bluetooth v0.3.0
+
+The independent driver uses the factory radio and gives USB priority when a data cable is connected. The default Fn+Z, Fn+X and Fn+C shortcuts select hosts 1–3. Hold a shortcut for at least 1.5 seconds and release to enter pairing mode for that host. VIA also exposes host selection, pairing and link status.
+
+The application readback matched. The VIA keymap, layout options, macros and RGB settings matched the pre-flash state. macOS still had the existing `Kemove61M` pairing. After a pairing request from VIA and a connection from Bluetooth Settings, macOS registered `Kemove61M` as a Bluetooth keyboard. It stayed registered when USB was unplugged, but the owner could not type over Bluetooth in this test.
+
+## Bluetooth event parsing v0.3.1
+
+The parser accepts four-digit, zero-padded event values used by the factory radio. VIA request `08 00 33` exposes the last parsed event, the USB power and output-selection state, and counts of UART bytes and keyboard reports for troubleshooting.
+
+The application readback matched and the VIA keymap, layout options, macros and RGB settings were verified after reboot. VIA reported event `0x04` and a connected radio using the existing Mac pairing.
+
+After a cold start on battery, macOS registered the Bluetooth keyboard using the saved pairing. The owner's keystrokes did not reach macOS. After USB was restored, VIA reported a connected radio and zero keyboard reports passed to the Bluetooth driver. The backlight was also dark during the battery test.
+
+## USB power detection v0.3.2
+
+The board setup biases the USB VBUS sense input low when the cable is absent. VIA diagnostics record whether VBUS has been observed as present or absent since boot.
+
+The application readback matched. macOS registered the wired keyboard and VIA interface. The VIA keymap, layout options, macros and RGB settings matched the pre-flash state.
+
+Wireless typing still failed. After the unplug and replug test, VIA reported the radio connected, zero Bluetooth keyboard reports and only the VBUS-present state observed.
+
+## USB data handoff v0.3.3
+
+Auto mode follows QMK's active USB data state for Bluetooth selection and reconnect. A connected Bluetooth link can also restore the LEDs when the USB driver is suspended. The v0.3.3 application readback matched. The VIA keymap, layout options, macros and RGB settings matched after reboot.
+
+After USB was unplugged, the owner confirmed wireless typing and media keys. macOS listed `Kemove61M` as a Bluetooth keyboard, and a separate USB registry check showed no wired Snowfox.
+
+## Factory Fn baseline v0.3.5
+
+The shared Fn layer follows the original wired and Bluetooth Snowfox reference layout. QMK keycodes implement F1–F12, media, navigation, Print Screen, Scroll Lock, Pause, RGB controls, and GUI lock. Fn+Space toggles an F-row layer. Fn+Tab resets settings when Tab is released after three seconds with Fn still held. Fn+B remains the closed-case USB update shortcut.
+
+Fn+Q/W/E/R/T are reserved for profiles, Fn+Right Shift for the battery gauge, and Fn+`]` for the factory custom-lighting function. Standard QMK effects advance with Fn+Backslash. Profile 1 for Mac and Profile 2 for Windows will build on this shared layer.
+
+The upgrade keeps the four-layer VIA layout and replaces only Fn bindings that match earlier shipped defaults. It adds the F-row lock only if the corresponding VIA layer has no live bindings. The migration records its progress so it can finish an interrupted keycode write on the next boot. Existing base keys, user remaps, macros, layout options and RGB settings are preserved.
+
+The v0.3.5 flash readback matched. The first boot required a USB replug for macOS to open the keyboard and VIA interfaces. The live keymap matched all 25 expected Fn changes and the 12 F-row lock entries. The base and spare layers, macros, layout options and RGB settings matched the pre-flash backup. Battery diagnostics still responded.
+
+VIA reported the expected RGB off/on changes from Fn+Backspace and brightness decreasing and increasing from Fn+P and Fn+`[`. The physical reset action was covered by a host test that verified the hold and release rules.
+
+## Fn highlight brightness v0.3.6
+
+The Fn highlights previously stayed at the same level whenever the RGB brightness was 80 or higher. Their output now scales across the full brightness range with the same maximum intensity. An offline test verified that every 16-point dimming step changes the highlight and that brightness zero turns it off. With the backlight switched off, the Fn indicators still use their separate low level.
+
+The v0.3.6 flash readback matched. USB and VIA registered after reboot, and all four layers, layout options, macros and RGB settings matched the pre-flash state. VIA recorded the first dimming step from 255 to 239, and the owner confirmed the Fn highlights looked right.
+
+## Bluetooth host controls v0.4.0
+
+Tap Fn+Z, Fn+X or Fn+C to select and connect to host 1, 2 or 3. Hold the same shortcut for three seconds to pair. The pairing request starts at the end of the hold. Fn+V connects or disconnects the selected host, and a manual disconnect pauses automatic reconnect until a host is selected or connected again. The selected slot and pause state survive a restart. In Auto mode, a connected USB data cable still wins for typing. The VIA Bluetooth menu exposes the same host selection, pairing, connection and disconnect operations.
+
+The selected slot has a brief status light, including with the backlight switched off. Hold Fn to see the selected slot during ordinary use.
+
+| Slot light | Meaning |
+| --- | --- |
+| Slow blue blink | Switching hosts or connecting |
+| Fast cyan blink | The radio has started pairing |
+| Brief green | The radio confirmed a connection |
+| Brief amber | Bluetooth was disconnected manually |
+| Brief red | The attempt failed or the radio did not acknowledge a host change |
+
+The handoff releases the old host's keys before sending a disconnect command. The new host stays blocked until the radio confirms the selection and reports a connected link. A missed acknowledgment disables automatic handoff until the user retries. Upgrades add Fn+V only where it was transparent in the prior layout.
+
+On v0.4.0, hardware confirmed disconnect, paused reconnect, resume and selection of the alternate slot. Switching back while that slot was still paging showed that the radio sent `OK` without a link-down event. Host 1 reconnected after a retry. v0.4.1 accepts this acknowledgment while paging and still waits for a link-down event whenever the radio has reported an established connection.
+
+On v0.4.1 a settled Mac link switched to Host 2 and back successfully. An immediate switch following a fresh connection could still miss a disconnect event. v0.4.2 gives the UART application time to settle on boot, retries an unacknowledged slot or disconnect command once, and applies the [LPC UART notification fix](tools/snowfox/lpc11uxx-serial-notify.patch) so the serial interrupt sees a complete queued packet.
+
+On v0.4.2 the full flash readback and all VIA settings matched. The Mac link disconnected, remained paused, and resumed. Immediately after reconnecting, the radio switched from Host 1 to Host 2 and back to the saved Host 1 pairing while USB typing stayed selected. Holding Fn+X started pairing on Host 2. With USB unplugged, the owner confirmed typing on the second device and switching back to the Mac with Fn+Z. macOS registered the Bluetooth keyboard without a USB Snowfox present.
+
+## Full-range indicator brightness v0.4.3
+
+At VIA brightness 255, the main backlight already requests the documented factory current register `0x99` on both drivers and full PWM for a saturated solid color. The Fn, Caps Lock and Bluetooth indicators previously limited their brightest channel to 80 out of 255. They now follow the configured brightness through the full range. The low indicator level still applies when the backlight is switched off.
+
+VIA request `08 00 40` followed by a layout LED index reads both chips' current and display registers without changing them. The reply also includes the last RGB PWM values sent for that LED. The SLED17341 does not support live frame-register reads while lit, so the PWM values come from the firmware's transmitted-frame buffer.
+
+The v0.4.3 flash readback and saved VIA settings matched. At brightness 255 the transmitted PWM was `(255, 18, 0)` with the normal red backlight, `(63, 170, 255)` on a highlighted Fn key, and `(0, 170, 255)` on the selected Bluetooth host key. The driver requested `0x99` for both chips. The function-register read attempts returned zero on both chips, so this test establishes the outgoing values and does not establish a hardware register readback or a measured light level.
+
+## Independent Bluetooth status brightness v0.4.4
+
+Each lit phase of the Z, X and C Bluetooth status lights uses full brightness, including when RGB is off or set to zero. The connection, pairing and selection cues keep their existing timing. The driver applies factory current `0x99` on the chip with the lit indicator and adjusts PWM on its other keys to preserve their brightness.
+
+The regular Fn highlights follow the main RGB brightness and go dark when RGB is off.
+
+After installing v0.4.4, the full application flash readback matched. With Fn held, the selected host key transmitted `(0, 170, 255)` and requested `0x99` at backlight brightness 255, 64 and 0, and with RGB switched off. The highlighted `1` key transmitted `(63, 170, 255)` at brightness 255, `(16, 42, 64)` at 64 and `(0, 0, 0)` in both dark cases. The pre-flash active effect and color were reapplied through VIA without an EEPROM save.
+
+## Live RGB preview with Fn v0.4.5
+
+The main RGB effect stays visible while Fn is held, so brightness, color and effect changes can be previewed as they happen. The Caps Lock indicator stays visible when Caps Lock is on. The selected Bluetooth host key and Bluetooth status cues still use full brightness independently of the RGB settings.
+
+After the v0.4.5 flash readback matched, VIA diagnostics confirmed that the main RGB frame switched from solid red to solid green, dimmed, and turned off with Fn held. The selected Bluetooth host key kept the same full-brightness cyan output. The original lighting settings were restored after the test.
+
+## Independent Caps Lock brightness v0.4.6
+
+The amber Caps Lock indicator uses full brightness whenever Caps Lock is on, including with RGB switched off or set to zero. Caps Lock and Bluetooth status can light simultaneously, while the other keys follow the configured RGB effect and brightness.
+
+After the v0.4.6 flash readback matched, VIA diagnostics on the connected Snowfox showed Caps Lock at `(255, 85, 0)` and the selected Bluetooth host key at `(0, 170, 255)` simultaneously. Both requested factory current `0x99` at RGB brightness 255, 64 and 0, and with RGB switched off. The pre-flash RGB settings were restored.
+
+In v0.4.7, the Caps Lock indicator uses pure red `(255, 0, 0)`. After the flash readback matched, VIA diagnostics confirmed that output with RGB dimmed and switched off. The pre-flash RGB settings were restored.
+
+## Number-row battery gauge v0.4.8
+
+The first gauge displayed the estimated charge level on `1` through `0` for three seconds, including with RGB switched off. A red `1` indicates the lowest step. The upgrade populates the reserved shortcut when its previous binding was disabled or transparent. The VIA definition also exposes the gauge as a custom keycode.
+
+The first estimate maps the v1.5 reference range of 546–640 raw counts to ten steps. On battery power, the gauge discards a warm-up batch and takes the median of three valid batches. A second unplugged capture at maximum configured RGB brightness returned 584–590 counts in 15 of 16 batches, with one batch at 579. Immediately before unplugging, the wired ADC settled at 629–630 counts. Charge level was unknown during the capture. The range is provisional until the board has been observed from a known full charge through ordinary discharge.
+
+The v0.4.8 flash readback matched. The Fn+Right Shift mapping migrated, and the remaining VIA bindings, macros, and lighting settings matched the backup. Wired diagnostics with RGB switched off confirmed the blue end keys and automatic dismissal. The owner observed the green bar on battery power.
+
+After an extended USB charge, the likely-full v0.4.8 capture recorded 629–633 counts from 22 seconds after unplugging onward, with RGB switched off. Wired readings immediately before unplugging were 649–651 counts. v0.4.9 lowers the first ten-bar reading from 631 to 628 counts so that the observed likely-full range maps to ten bars. The empty reference still needs a discharge measurement.
+
+The v0.4.9 flash readback and VIA settings matched. The owner confirmed all ten keys lit after about 30 seconds on battery power. The seven logged samples were 630–634 counts with RGB off.
+
+Starting in v0.5.0, hold Fn+Right Shift on battery power until the bar appears, usually within a second. It stays visible at full brightness until either key is released, even with RGB dimmed or switched off. The normal lighting stays visible while the ADC settles and while the keyboard has an active USB connection.
+
+The v0.5.0 flash readback and VIA settings matched. With RGB off, the owner confirmed the number row stayed dark on USB and the battery bar stayed bright for a six-second hold before clearing when Fn was released. The driver test confirmed full PWM at factory current on the lit number keys.
+
+A paired v0.5.0 capture on battery power recorded 607–619 counts with RGB at brightness 255, then 631–634 counts after RGB was switched off in the same session. The median with RGB on maps to eight bars. All readings with RGB off map to ten bars. The estimate follows the battery voltage under the current lighting load.
+
+In v0.5.1 the battery sampler prepares an estimate in the background after unplugging and refreshes it about every 15 seconds. The shortcut shows the latest valid estimate immediately after the initial sample is ready. Sampling pauses while the bar is visible so the gauge LEDs stay out of the measurement.
+
+The v0.5.1 flash readback and VIA settings matched. The owner confirmed the bar appeared immediately after pressing the shortcut on battery power once the background sampler had its first reading.
+
+## Wired battery estimate v0.5.2
+
+Hold Fn+Right Shift to show the same number-row gauge over USB. The wired scale starts from a provisional reference of 566 ADC counts and uses nine steps before the measured high point of 649 counts. Once the tenth bar appears, a three-count margin prevents it from flickering at that boundary. The gauge clears its estimate on a USB-to-battery transition and starts a fresh sample for the new power source. Zero and near-zero USB readings leave the row in its normal state, as seen with the battery switch off.
+
+Ten bars over USB mean the ADC reached the likely-full reference. The v1.5 stock image samples PIO0_17 when processing the battery ADC, but its electrical role needs verification across a charge cycle. The raw reader and captures report that input in v0.5.2.
+
+The v0.5.2 flash readback and VIA settings matched. Hardware diagnostics showed ten full-brightness green bars over USB with RGB off and a dark row on release. The ADC read 654–657 during the USB test and 634–640 in the subsequent unplugged capture. PIO0_17 read low in both conditions. A measurement during active charging at lower charge is still needed to identify a termination transition.
+
+## Load compensation v0.5.3
+
+On battery power, each ADC batch is corrected using the transmitted PWM and configured sink current. The paired RGB-on and RGB-off capture under the solid effect provides a reference of about 20 ADC counts of sag. The correction scales up to that measured load and is capped there. The correction is preliminary across other effects and charge levels. The USB estimate uses its separate wired calibration. The gauge uses red for 1–2 bars, yellow for 3–6, and green for 7–10, all at full output.
+
+The USB reader supports time-stamped relative charge logs with `--csv --count N --period SECONDS`. The readings include the ADC, PIO0_17, and the cached bar count on v0.5.3. Verified charger completion still requires a lower-charge charging session that captures a transition.
+
+The v0.5.3 flash readback and VIA settings matched. The owner observed the same bar count with RGB on and off in one unplugged session. The raw ADC readings still differed, at 618–627 counts with RGB on and 641–646 with RGB off. PIO0_17 stayed low during the capture.
+
+## Wired gauge animation v0.5.4
+
+While Fn+Right Shift is held on USB, a highlight glides left to right from `1` through `0` over the estimated level. It fades out at the right edge, pauses, and starts again on the left. Filled bars remain at full brightness; unfilled keys show only the passing blue highlight. The wired animation continues at ten estimated bars. Its charge-complete state awaits a verified charger transition. On battery power the bar is steady.
+
+The v0.5.4 flash readback and VIA settings matched. On USB with RGB off, live PWM diagnostics observed the highlight at `1`, then `0`, twice in order over ten green bars. The row cleared on release.
+
+Starting in v0.5.5, the wired glide keeps the selected red, yellow, or green hue and varies only brightness. The closest key to the moving highlight reaches full PWM at factory current throughout the sweep. The filled part stays visible at a lower brightness between passes. On battery power the filled keys use steady full output.
+
+On the connected Snowfox, the v0.5.5 verification observed pure green PWM `(0, 255, 0)` at factory current on both end keys in two successive passes. A follow-up read confirmed the row was dark, and the VIA settings matched the prior backup.
+
+The v0.5.6 glide starts before `1` and passes beyond `0`. Its brightness falloff is eased, so the ends transition gradually to and from the battery bar. The moving peak still reaches full PWM while crossing the row.
+
+On USB, v0.5.6 diagnostics confirmed an intermediate rise on `1`, full output on both end keys as the highlight crossed them, and an intermediate fall on `0` before it settled back to the base brightness. Releasing the shortcut cleared the gauge.
+
+Starting in v0.5.7, the wired bar consists of the moving trail alone. It sweeps from `1` to the last key in the estimated level, then fades to darkness. A six-bar estimate ends at `6`; a ten-bar estimate ends at `0`. The tail and peak share the battery level's hue, and the peak reaches full output as it crosses the filled range.
+
+On USB, v0.5.7 reached full green output at `1` and `0`, went dark across all ten keys between passes, and restarted at `1`. Releasing the shortcut cleared the gauge. Offline tests checked the one-, six-, and ten-key sweeps.
+
+## F-row lock indicator v0.5.8
+
+The physical right-hand Fn key glows steady amber while F-row lock is active. The indicator uses full output independently of RGB brightness and stays visible with RGB off. Fn+Space toggles the lock.
+
+On v0.5.8, the flash readback matched and VIA diagnostics confirmed `(255, 85, 0)` at factory current on the right Fn key with RGB off. The indicator returned to `(0, 0, 0)` after unlocking.
+
+## Native Mac and Windows profiles v0.6.0
+
+Fn+Q selects Mac and Fn+W selects Windows. QMK stores the active default layer in EEPROM. The four VIA layers are Windows (0), Mac (1), F-row (2), and shared Fn (3). The Mac base puts Command next to Space, and the Windows base uses the standard Ctrl, Win, and Alt positions. On both bases, physical Caps and right Fn activate the same Fn layer while held. Fn+Tab toggles Caps Lock. Fn+Space toggles F-row, with the right Fn key serving as the amber status light.
+
+The shared map follows the personalized layout. I/J/K/L are arrows, U/O are Home/End, P/semicolon are Page Up/Down, and Backspace is Forward Delete. A/S/D are track controls, F/G/H are audio controls, brackets set RGB brightness, and backslash toggles RGB. Fn+Z/X/C selects or pairs Bluetooth hosts, Fn+E controls the active connection, Fn+V opens the current OS's area screenshot tool, Fn+B enters USB DFU, Fn+R is the guarded factory reset, and Fn+Right Shift shows the battery gauge.
+
+The update keeps the existing four-layer EEPROM allocation and macro addresses. It clones the previous base into the Mac base and applies Mac defaults where the old base was unchanged. The migration preserves customized bindings, moves layer references with their layers, applies the agreed Fn map at previous defaults, and starts on Windows to retain the previous base modifier order. If downgrading, restore the matching pre-upgrade VIA backup as part of the rollback.
+
+On the connected Snowfox, the v0.6.0 flash readback matched. All four VIA layers matched the migration result, and the layout options, macro data and lighting matched the backup. Caps+Q selected Mac, right Fn+W selected Windows, and Caps+Q returned to Mac. Right Fn+B entered USB DFU and the Mac profile persisted after restarting.
+
+The owner also confirmed that the Bluetooth shortcut and Windows-host operation worked on v0.6.0.
+
+## Profile lighting v0.6.1
+
+Holding either Fn key lights `Q` violet for Mac or `W` cyan for Windows, at full output even with RGB off. Changing the active profile blends the current RGB frame toward that profile's solid color for one 800 ms breath. With RGB off it rises from black and returns to black. The pulse uses a 250 ms rise and a 550 ms fade. It leaves the keyboard status indicators visible and retargets smoothly if the profile changes during the pulse. Boot, a repeated selection of the same profile, and Bluetooth host selection leave the pulse idle.
+
+On v0.6.1 with RGB off, live PWM diagnostics confirmed both full-output profile markers and both breaths returning to black after a switch. Releasing Fn cleared the marker. The flash readback and VIA settings matched.
+
+The v0.6.2 profile breath rises for 330 ms to the full violet or cyan color, holds that peak for 120 ms, and fades back to the underlying lighting over 600 ms.
+
+With RGB off, live PWM diagnostics observed the full cyan `(0, 255, 164)` and violet `(156, 0, 255)` peaks across nine samples apiece at an ordinary key. Both breaths returned to black, and releasing Fn cleared the profile marker.
+
+## Factory radio firmware and battery reporting
+
+The tested board is marked `TURING_KB61-11U35-48P XGD V1.5`. U8 is consistent with the ITON module based on a BCM/CYW20730 reported by [OpenKemove](https://openkemove.github.io/install/theory.html). The exact module variant is unreadable in those photos. macOS reports Bluetooth HID device version `0x011B`, consistent with the `1.1.11` on the community reference board.
+
+The old DK61 [APEX package](https://www.dieryatech.com/support/) updates the LPC application according to the [documented updater analysis](https://github.com/milouk/kemove-dk61-qmk/blob/2b21497be4e643bdd0f4f884d0d765765d4aa2fb/docs/hardware-notes.md#vendor-update-protocol). No newer public radio image or verified case-closed radio update route for this board was found. Infineon describes [direct serial programming](https://www.infineon.com/assets/row/public/documents/30/42/infineon-an214822-cyw20730-downloading-firmware-to-cyw20730-modules-using-bluetool-applicationnotes-en.pdf) and optional [over-the-air updates](https://www.infineon.com/assets/row/public/documents/30/42/infineon-an214820-eeprom-format-information-and-firmware-upgrading-applicationnotes-en.pdf). A USB bridge would require verifying that the LPC can reach the module's programming interface and obtaining an image and a radio recovery path for the exact module.
+
+The live Classic HID report descriptor has no standard Battery Strength or Battery System usage, and macOS exposes no battery property for the HID device. Showing a native wireless percentage would require a compatible battery report in the radio's profile and a way to feed it the calibrated reading from QMK. Support for that path on the stock radio is unverified.
+
+## Feature parity before a custom bootloader
+
+- Measure the ADC on battery power across a discharge to refine the number-row thresholds and calibrate any future percentage or low-battery alert.
+- Measure idle battery behavior with RGB off before tuning idle power use. Compare lighting color mapping, coil noise across brightness levels and suspend current against the previous port. A baseline ADC capture gives a voltage trend; direct current draw needs a meter.
+
+Expose user-facing options in VIA wherever they make sense. Use VIA's native keymap and RGB controls for standard features, and add board settings for preferences such as the battery RGB timeout or a preferred profile for each Bluetooth host. Give settings useful defaults, persist them across power cycles, and preserve the existing VIA settings when adding new ones. Hardware calibration and recovery internals belong in diagnostics or firmware.
+
+On v0.6.2 the owner verified Bluetooth reconnect after toggling the Mac's Bluetooth off and on. A separate Mac system-sleep test included a 137-second sleep interval in the power log. The owner did not observe a disconnect and confirmed the first keystroke worked after wake while the Snowfox was still unplugged. The test did not require the Snowfox itself to wake the host.
+
+## Battery RGB idle timeout v0.6.3
+
+VIA Power → Battery → RGB idle timeout offers Off, 1, 3, 5, and 10 minutes. Three minutes is the default, and VIA saves the setting in EEPROM alongside the existing board preferences. The timer turns off the main RGB effect when USB data is inactive. Matrix activity resumes the effect without intercepting the key event. A held key keeps the effect awake. Manually disabled RGB stays disabled, and lock and on-demand indicators can still display while the main effect is idle.
+
+The short v0.6.2 unplugged capture completed with RGB off. The 16 batches over 7–82 seconds had a median of 650 ADC counts and a range of 639–653. PIO0_17 stayed low. The wired baseline immediately before unplugging reported ten bars and 656–662 counts. This short run establishes a near-full starting point for the idle and discharge tests.
+
+## Host profiles and VIA labels v0.6.4
+
+VIA **Connections → OS profiles** offers a Mac or Windows layout for USB and for each of the three Bluetooth slots. USB defaults to **Remember wired layout**, initialized from the existing saved base. Bluetooth slots default to **Keep current layout**. A fixed Bluetooth preference applies once its link and slot are confirmed and Bluetooth is the typing output. A connected USB data host still has priority in Auto mode.
+
+Fn+Q and Fn+W select Mac and Windows on either connection. On USB they also update the remembered wired layout. A fixed preference takes effect again when that connection becomes active. A manual Bluetooth choice does not modify the wired layout or any VIA host preference. Q/W indicators and the existing profile breath follow the actual active base.
+
+The matching VIA definition labels the default Fn bindings **Mac**, **Win**, **F Lock**, and **Update**, and groups Bluetooth controls and host profiles in **Connections**. The upgrade relabels the four original bindings at their default positions. Customized cells, all other bindings, macros, and lighting settings keep their existing storage. The new settings use the VIA keymap's QMK user word. After downgrading, restore the pre-upgrade VIA backup so the four actions use the keycodes supported by the older firmware.
+
+Offline checks covered USB priority, automatic and manual layout changes, persistence, failed writes, and resuming a partially written VIA keycode. Hardware checks should confirm switching between paired Mac and Windows hosts, the first modified keystroke at each destination, persistence across power cycles, and the behavior of the four labeled Fn actions.
+
+On the connected Snowfox, the full v0.6.4 application readback matched. VIA returned the four expected keycodes. The rest of the keymap, all 1,367 macro bytes, layout options, and RGB settings matched the pre-flash backup. The USB profile applied both choices live, then returned to the remembered Mac layout. Bluetooth host 1 was set to Mac and host 2 to Windows for the handoff test.
+
+With USB unplugged, the owner verified typing on Mac and Windows across a Mac → Windows → Mac switch. The violet Q and cyan W profile indicators followed their assigned hosts without using the manual profile shortcuts.
+
+## Automatic VIA discovery
+
+The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.
+
+VIA requires the keyboard in upstream QMK, its VIA keymap in VIA's [QMK Userspace](https://github.com/the-via/qmk_userspace_via), and its matching definition in [VIA Keyboards](https://github.com/the-via/keyboards). QMK's existing [LPC11U35 support proposal](https://github.com/qmk/qmk_firmware/pull/26517) and [Snowfox v1.5 proposal](https://github.com/qmk/qmk_firmware/pull/26518) are on hold for wireless support. The independent port has its own unmerged LPC and USB changes, so the two proposals are references for the dependency, rather than submissions of this firmware.
+
+Before registry submission, verify compatibility with older VIA firmware using the same USB ID. The final acceptance test is to authorize the Snowfox on the official site from a fresh browser profile, open Configure without importing a file, and confirm the key layout and supported settings.
+
+## Build and verify
+
+Use GNU Make, the project's QMK Python environment and the Arm GNU toolchain. The existing workspace has xPack GCC 13.3.1 and QMK CLI 1.2.0.
+
+The checked-out ChibiOS-Contrib dependency already has the LPC USB changes. Apply [the patch](tools/snowfox/lpc11uxx-usb.patch) when starting from a pristine dependency checkout. The controller exposes endpoints 0–4. A completed OUT transfer leaves the endpoint inactive until it is rearmed, which allows the host to retry while the firmware drains its receive queue.
+
+Apply the [LPC UART notification fix](tools/snowfox/lpc11uxx-serial-notify.patch) when building the Bluetooth driver against a pristine ChibiOS-Contrib dependency.
+
+From the root of `independent-qmk`:
+
+```sh
+make -j4 SKIP_GIT=yes kemove/snowfox/v1_5:default
+make -j4 SKIP_GIT=yes QMK_USERSPACE=via-userspace kemove/snowfox/v1_5:via
+python3 tools/snowfox/check_image.py .build/kemove_snowfox_v1_5_via.elf \
+    .build/kemove_snowfox_v1_5_via.bin --via
+```
+
+The OpenKemove loader owns `0x0000–0x1FFF`. The app takes at most 56 KiB starting at `0x2000`. The loader checks the first eight vector words and handles the startup Esc key. Fn+B sets its RAM request word and resets the board.
+
+The independent port stores data at EEPROM addresses `0x800–0xFBF`. The earlier Milouk build used the first 2 KiB. Separate ranges give each port its own settings during a rollback. The independent port changes its VIA signature only when its persistent format changes.
+
+## Hardware acceptance
+
+1. Confirm Esc can enter OpenKemove DFU on a true reset with the case closed. Verify that the current application is readable before attempting the first candidate flash.
+2. Start the candidate by USB and check normal typing, modifiers, Fn shortcuts, host reboot and USB reconnect. Check all 61 physical positions.
+3. Import the local VIA definition and verify the same 61 keys in Configure. Remap one key, unplug and reconnect, verify persistence, and restore the original binding.
+4. Verify Fn+B returns to USB DFU. Use a full application readback to confirm that the candidate or a restored image matches the expected flash contents.
+
+Offline checks passed for the matrix scan, EEPROM partition, VIA request lengths, linker bounds and emitted USB descriptors. The hardware run above records the checks completed on this unit.
