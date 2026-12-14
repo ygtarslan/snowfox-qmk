@@ -15,14 +15,18 @@ enum {
     // Board reference empty level and interpolation ceiling tuned to the measured near-full band.
     BATTERY_RAW_EMPTY = 546,
     BATTERY_RAW_FULL = 637,
-    // Preliminary USB scale, with the top step anchored to the likely-full wired readings.
-    BATTERY_USB_RAW_EMPTY = 566,
+    // Scale floor places the low-charge USB median (591) in the two-bar band.
+    // The top band begins at the lower edge of the observed charging plateau.
+    BATTERY_USB_SCALE_FLOOR = 578,
     BATTERY_USB_RAW_TOP = 649,
-    BATTERY_USB_TOP_HYSTERESIS = 3,
+    BATTERY_LEVEL_HYSTERESIS = 3,
     BATTERY_SETTLE_MS = 1000,
     BATTERY_REFRESH_MS = 15000,
     BATTERY_BATCH_INTERVAL_MS = 250,
     BATTERY_MAX_BATCHES = 6,
+    // At the normal refresh cadence, each window spans about 15 minutes.
+    BATTERY_FULL_WINDOW_SAMPLES = 57,
+    BATTERY_FULL_MAX_RISE = 2,
     // Paired unplugged capture: approximately 20 raw counts of sag with solid (0, 255, 36).
     BATTERY_RGB_REFERENCE_DROP = 20,
     BATTERY_RGB_REFERENCE_LOAD = 61u * (255u + 36u) * 41u,
@@ -43,6 +47,8 @@ enum {
 #define USB_VBUS_PRESENT (1u << 28)
 
 _Static_assert(CPU_CLOCK % ADC_CLOCK_HZ == 0, "ADC divider must be integral");
+_Static_assert(1023u * BATTERY_FULL_WINDOW_SAMPLES + BATTERY_FULL_WINDOW_SAMPLES / 2 <= UINT16_MAX,
+               "Wired battery window must fit in a 16-bit sum");
 
 typedef struct {
     uint16_t average;
@@ -68,6 +74,15 @@ static uint8_t gauge_level;
 static bool gauge_held;
 static bool gauge_requires_fn;
 static bool gauge_wired;
+
+typedef struct {
+    uint16_t sum;
+    uint16_t previous_mean;
+    uint8_t count;
+    bool full;
+} wired_plateau_t;
+
+static wired_plateau_t wired_plateau;
 
 #ifdef VIA_ENABLE
 enum capture_state { CAPTURE_EMPTY, CAPTURE_ARMED, CAPTURE_RECORDING, CAPTURE_COMPLETE };
@@ -132,19 +147,44 @@ static battery_reading_t read_battery(void) {
     return reading;
 }
 
-static uint8_t battery_segments(uint16_t raw, bool wired, uint8_t previous_level) {
-    const uint16_t empty = wired ? BATTERY_USB_RAW_EMPTY : BATTERY_RAW_EMPTY;
+static uint8_t battery_segments(uint16_t raw, bool wired) {
+    const uint16_t floor = wired ? BATTERY_USB_SCALE_FLOOR : BATTERY_RAW_EMPTY;
     const uint16_t ceiling = wired ? BATTERY_USB_RAW_TOP : BATTERY_RAW_FULL;
-    if (raw <= empty) {
+    if (raw <= floor) {
         return 1;
     }
-    if (raw >= ceiling ||
-        (wired && previous_level == SNOWFOX_BATTERY_SEGMENTS && raw >= ceiling - BATTERY_USB_TOP_HYSTERESIS)) {
+    if (raw >= ceiling) {
         return SNOWFOX_BATTERY_SEGMENTS;
     }
-    const uint16_t span = ceiling - empty;
+    const uint16_t span = ceiling - floor;
     const uint8_t steps = wired ? SNOWFOX_BATTERY_SEGMENTS - 1 : SNOWFOX_BATTERY_SEGMENTS;
-    return ((raw - empty) * steps + span - 1) / span;
+    return ((raw - floor) * steps + span - 1) / span;
+}
+
+static uint8_t battery_level_with_hysteresis(uint16_t raw, bool wired, uint8_t previous_level) {
+    const uint8_t level = battery_segments(raw, wired);
+    if (level < previous_level) {
+        return MIN(previous_level, battery_segments(raw + BATTERY_LEVEL_HYSTERESIS, wired));
+    }
+    return level;
+}
+
+static void update_wired_plateau(uint16_t raw, uint8_t level) {
+    if (level != SNOWFOX_BATTERY_SEGMENTS) {
+        wired_plateau = (wired_plateau_t){0};
+        return;
+    }
+    if (wired_plateau.full) {
+        return;
+    }
+    wired_plateau.sum += raw;
+    if (++wired_plateau.count == BATTERY_FULL_WINDOW_SAMPLES) {
+        const uint16_t mean = (wired_plateau.sum + BATTERY_FULL_WINDOW_SAMPLES / 2) / BATTERY_FULL_WINDOW_SAMPLES;
+        wired_plateau.full = wired_plateau.previous_mean && mean <= wired_plateau.previous_mean + BATTERY_FULL_MAX_RISE;
+        wired_plateau.previous_mean = mean;
+        wired_plateau.sum = 0;
+        wired_plateau.count = 0;
+    }
 }
 
 static uint8_t rgb_sag_correction(void) {
@@ -166,8 +206,8 @@ uint8_t snowfox_battery_level(void) {
     return gauge_level;
 }
 
-bool snowfox_battery_wired(void) {
-    return gauge_wired;
+bool snowfox_battery_gliding(void) {
+    return gauge_wired && !wired_plateau.full;
 }
 
 static void battery_gauge_task(void) {
@@ -176,6 +216,7 @@ static void battery_gauge_task(void) {
     }
     const bool wired = usb_connected_state();
     if (gauge_sampling == GAUGE_UNINITIALIZED || wired != gauge_wired) {
+        wired_plateau = (wired_plateau_t){0};
         gauge_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_wired = wired;
@@ -213,9 +254,13 @@ static void battery_gauge_task(void) {
     if (gauge_sample_count == ARRAY_SIZE(gauge_samples)) {
         const uint16_t a = gauge_samples[0], b = gauge_samples[1], c = gauge_samples[2];
         const uint16_t median = a + b + c - MIN(a, MIN(b, c)) - MAX(a, MAX(b, c));
-        gauge_cached_level = battery_segments(median, wired, gauge_cached_level);
+        gauge_cached_level = battery_level_with_hysteresis(median, wired, gauge_cached_level);
+        if (wired) {
+            update_wired_plateau(median, gauge_cached_level);
+        }
         gauge_sampling = GAUGE_REFRESH_WAIT;
     } else if (++gauge_attempts == BATTERY_MAX_BATCHES) {
+        wired_plateau = (wired_plateau_t){0};
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_sampling = GAUGE_REFRESH_WAIT;
     }

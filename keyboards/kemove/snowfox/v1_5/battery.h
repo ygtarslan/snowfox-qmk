@@ -15,7 +15,7 @@ enum {
 
 void snowfox_battery_hold(bool held, bool requires_fn);
 uint8_t snowfox_battery_level(void);
-bool snowfox_battery_wired(void);
+bool snowfox_battery_gliding(void);
 void snowfox_battery_task(void);
 
 #ifdef VIA_ENABLE

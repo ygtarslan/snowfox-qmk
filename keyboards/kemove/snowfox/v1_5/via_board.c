@@ -6,6 +6,9 @@
 #include "keymap_introspection.h"
 #include "snowfox.h"
 
+#ifdef NKRO_ENABLE
+#    include "process_magic.h"
+#endif
 #ifdef RGB_MATRIX_ENABLE
 #    include "sled1734x.h"
 #endif
@@ -24,6 +27,7 @@ enum {
     RADIO_CONNECT_SELECTED = 0x34,
     RADIO_DISCONNECT_SELECTED = 0x35,
     HOST_PROFILE_USB = 0x36, // USB and Bluetooth slots 1–3 are consecutive.
+    USB_ROLLOVER = 0x3A,
     LIGHTING_DIAGNOSTICS = 0x40,
     RGB_IDLE_TIMEOUT = 0x41,
 };
@@ -331,6 +335,29 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
         data[0] = id_unhandled;
         return;
     }
+
+#ifdef NKRO_ENABLE
+    if (data[2] == USB_ROLLOVER) {
+        if (data[0] == id_custom_get_value) {
+            data[3] = keymap_config.nkro;
+            return;
+        }
+        if (data[0] == id_custom_set_value) {
+            if (data[3] > 1) {
+                data[0] = id_unhandled;
+            } else if (data[3] != keymap_config.nkro) {
+                // Use QMK's buffer clearing and EEPROM path for both report modes.
+                keyrecord_t press = {.event.pressed = true};
+                process_magic(data[3] ? NK_ON : NK_OFF, &press);
+                eeconfig_read_keymap(&keymap_config);
+                if (keymap_config.nkro != data[3]) {
+                    data[0] = id_unhandled;
+                }
+            }
+            return;
+        }
+    }
+#endif
 
     if (data[2] >= HOST_PROFILE_USB && data[2] < HOST_PROFILE_USB + SNOWFOX_HOST_PROFILE_COUNT) {
         const uint8_t host = data[2] - HOST_PROFILE_USB;

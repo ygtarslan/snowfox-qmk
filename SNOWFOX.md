@@ -255,6 +255,32 @@ On the connected Snowfox, the full v0.6.4 application readback matched. VIA retu
 
 With USB unplugged, the owner verified typing on Mac and Windows across a Mac → Windows → Mac switch. The violet Q and cyan W profile indicators followed their assigned hosts without using the manual profile shortcuts.
 
+## Battery gauge calibration v0.6.5
+
+At the two-red-bar checkpoint, seven unplugged batches with RGB brightness at 255 averaged 546–558 ADC counts, with a median of 554. A brief USB connection armed the logger before that capture. The first 30 wired samples after reconnecting had a median of 591. The final 15 minutes on USB ranged from 648 to 654, with a median of 651. PIO0_17 stayed low in all 1,999 wired samples over about five and a half hours.
+
+The wired gauge now maps the 591-count low-charge reference to two bars and keeps the ten-bar threshold at 649. Each bar has a three-count margin before dropping, on USB and on battery. The unplugged scale and lighting-load compensation use their existing calibration. The USB sweep keeps running at ten estimated bars. PIO0_17 remains available in diagnostics and has no role in the gauge.
+
+The installed v0.6.5 application matched its complete flash readback. The keymaps, macros, layout options, RGB, selected host, host profiles, and RGB idle choice matched the backup. USB diagnostics reported ten bars across 650–652 ADC counts after the reboot. PIO0_17 read high in those six post-reboot samples, outside the continuous charging run. The owner confirmed the green sweep reached `0` and cleared on release.
+
+## Steady green at the wired voltage plateau v0.6.6
+
+The gauge sweeps until the ten-bar band holds across two windows of 57 valid estimates and the second window's mean is at most two ADC counts above the first. Each window takes about 15 minutes at the normal sampling cadence. Holding the shortcut pauses sampling. Leaving the ten-bar band, losing valid readings, or changing the USB data connection resets the estimate.
+
+Once the plateau qualifies, holding Fn+Right Shift lights all ten number keys at full green and releasing the shortcut clears them. This is a voltage-based full-charge estimate. Replay of the recorded charge trace first qualified at about two hours and 34 minutes and stayed steady through the end of the run. Offline checks also covered a rising voltage, reset after a voltage drop, the sweep, and the unplugged bar.
+
+The installed v0.6.6 application matched the full flash readback. The keymap, macros, layout options, RGB, selected host, host profiles, and RGB idle choice matched the verified v0.6.5 snapshot. USB diagnostics reported ten bars across 651–653 ADC counts after startup.
+
+The owner verified the sweep immediately after the update and later observed the steady green gauge while the Snowfox was still plugged in.
+
+## USB rollover control v0.6.7
+
+VIA **Connections → USB → Rollover** shows the saved QMK setting and offers **6-key compatibility** and **N-key rollover**. The update preserves the existing setting. Selecting a mode uses QMK's native NKRO action to clear both report buffers and save the setting. USB boot protocol still uses 6-key rollover. The matching definition hides the USB section on older firmware.
+
+The connected Snowfox's stock Bluetooth HID descriptor declares report ID 1 with eight modifier bits and an array of six ordinary key usages. Its other reports cover media, system control, and non-keyboard data. The descriptor has no NKRO keyboard report, and the LPC-to-radio driver uses the six-slot format. The USB setting leaves Bluetooth rollover at six ordinary keys plus modifiers.
+
+The installed v0.6.7 image matched the full flash readback. The keymaps, macros, layout options, RGB, selected host, host profiles, and RGB idle choice matched the verified v0.6.6 snapshot. VIA initially read 6-key compatibility and successfully read both choices after setting them. The owner confirmed that A, S, D, F, J, K, and L all registered simultaneously in VIA Key Tester over USB with NKRO enabled.
+
 ## Automatic VIA discovery
 
 The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.

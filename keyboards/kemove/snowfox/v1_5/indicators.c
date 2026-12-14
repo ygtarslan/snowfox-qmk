@@ -167,7 +167,7 @@ static bool show_battery(void) {
     static uint32_t started;
     static uint16_t last_frame;
     const uint8_t level = snowfox_battery_level();
-    const bool gliding = snowfox_battery_wired() && level != SNOWFOX_BATTERY_HIDDEN;
+    const bool gliding = snowfox_battery_gliding() && level != SNOWFOX_BATTERY_HIDDEN;
 
     const bool changed = level != displayed_level || gliding != was_gliding;
     if (changed || (gliding && timer_elapsed(last_frame) >= FRAME_MS)) {

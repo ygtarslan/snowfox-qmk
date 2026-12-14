@@ -7,6 +7,7 @@
 
 // Bump only when the persistent VIA layout changes.
 #define VIA_EEPROM_SIGNATURE 0x534601u
+#define VIA_FIRMWARE_VERSION 1u
 
 #define RAW_IN_CAPACITY 2
 #define RAW_OUT_CAPACITY 2

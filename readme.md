@@ -2,7 +2,7 @@
 
 Independent QMK firmware for the **Kemove Snowfox 61M v1.5**. The tested board is marked `TURING_KB61-11U35-48P XGD V1.5`, uses an NXP LPC11U35/401, and enumerates over USB as `1EA7:9005`. Other DK61 revisions use different hardware.
 
-The v0.6.4 firmware supports USB and three Bluetooth hosts, Mac and Windows layouts per connection, a shared Fn layer, RGB Matrix, a number-row battery gauge, and VIA configuration. The application uses the existing OpenKemove USB DFU bootloader. See [the implementation and validation notes](SNOWFOX.md) for tested behavior and known limits.
+The firmware supports USB and three Bluetooth hosts, Mac and Windows layouts per connection, a shared Fn layer, RGB Matrix, a number-row battery gauge, and VIA configuration. The application uses the existing OpenKemove USB DFU bootloader. See [the implementation and validation notes](SNOWFOX.md) for tested behavior and known limits.
 
 ## Build
 
@@ -34,7 +34,7 @@ These builds are application images for a v1.5 Snowfox **with the OpenKemove boo
 - Hold either physical Fn or Caps Lock to access the shared Fn layer. Fn+Tab toggles Caps Lock and Fn+Space toggles F-row lock.
 - Tap Fn+Z, X, or C to select a Bluetooth slot. Hold for three seconds to pair. Fn+E connects or disconnects the selected slot.
 - Fn+Q selects Mac and Fn+W selects Windows. Set per-connection preferences in VIA under **Connections → OS profiles**.
-- Hold Fn+Right Shift for the battery estimate. The number row shows a steady bar on battery and a sweep over USB. Charge completion still needs calibration.
+- Hold Fn+Right Shift for the battery estimate. The number row shows a steady bar on battery and a sweep over USB. A sustained near-full voltage plateau replaces the sweep with ten steady green keys.
 
 ## Upstream
 

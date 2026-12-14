@@ -160,6 +160,18 @@
       "label": "Connections",
       "content": [
         {
+          "label": "USB",
+          "showIf": "{id_firmware_version} >= 1",
+          "content": [
+            {
+              "label": "Rollover",
+              "type": "dropdown",
+              "options": [["6-key compatibility", 0], ["N-key rollover", 1]],
+              "content": ["snowfox_usb_rollover", 0, 58]
+            }
+          ]
+        },
+        {
           "label": "Bluetooth",
           "content": [
             {
