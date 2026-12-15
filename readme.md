@@ -35,6 +35,7 @@ These builds are application images for a v1.5 Snowfox **with the OpenKemove boo
 - Tap Fn+Z, X, or C to select a Bluetooth slot. Hold for three seconds to pair. Fn+E connects or disconnects the selected slot.
 - Fn+Q selects Mac and Fn+W selects Windows. Set per-connection preferences in VIA under **Connections → OS profiles**.
 - Hold Fn+Right Shift for the battery estimate. The number row shows a steady bar on battery and a sweep over USB. A sustained near-full voltage plateau replaces the sweep with ten steady green keys.
+- Connecting to a USB data host plays one red sweep from Tab to Backslash and back.
 
 ## Upstream
 

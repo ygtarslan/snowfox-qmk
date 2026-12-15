@@ -30,21 +30,11 @@ enum {
     // Paired unplugged capture: approximately 20 raw counts of sag with solid (0, 255, 36).
     BATTERY_RGB_REFERENCE_DROP = 20,
     BATTERY_RGB_REFERENCE_LOAD = 61u * (255u + 36u) * 41u,
-#ifdef VIA_ENABLE
-    BATTERY_DIAGNOSTICS_VERSION = 3,
-    CAPTURE_VERSION = 2,
-    CAPTURE_STATUS = UINT8_MAX,
-    CAPTURE_CAPACITY = 16,
-    CAPTURE_ARM_TIMEOUT_MS = 120000,
-    CAPTURE_SETTLE_MS = 6000,
-    CAPTURE_WARMUP_MS = 1000,
-#endif
 };
 
 #define ADC_START_NOW (1u << 24)
 #define ADC_DONE (1u << 31)
 #define ADC_OVERRUN (1u << 30)
-#define USB_VBUS_PRESENT (1u << 28)
 
 _Static_assert(CPU_CLOCK % ADC_CLOCK_HZ == 0, "ADC divider must be integral");
 _Static_assert(1023u * BATTERY_FULL_WINDOW_SAMPLES + BATTERY_FULL_WINDOW_SAMPLES / 2 <= UINT16_MAX,
@@ -83,25 +73,6 @@ typedef struct {
 } wired_plateau_t;
 
 static wired_plateau_t wired_plateau;
-
-#ifdef VIA_ENABLE
-enum capture_state { CAPTURE_EMPTY, CAPTURE_ARMED, CAPTURE_RECORDING, CAPTURE_COMPLETE };
-
-typedef struct {
-    uint32_t elapsed_seconds;
-    battery_reading_t adc;
-    uint8_t brightness;
-    bool charge_input;
-} capture_sample_t;
-
-static capture_sample_t capture[CAPTURE_CAPACITY];
-static enum capture_state capture_state;
-static uint32_t capture_started;
-static uint32_t capture_next_ms;
-static uint16_t capture_interval_seconds;
-static uint8_t capture_count;
-static bool capture_adc_warmed;
-#endif
 
 static bool read_adc(uint16_t *value) {
     // Read the channel register once to clear any result from a prior attempt.
@@ -210,7 +181,7 @@ bool snowfox_battery_gliding(void) {
     return gauge_wired && !wired_plateau.full;
 }
 
-static void battery_gauge_task(void) {
+void snowfox_battery_task(void) {
     if (gauge_held && gauge_requires_fn && !layer_state_is(SNOWFOX_FN)) {
         snowfox_battery_hold(false, false);
     }
@@ -264,128 +235,4 @@ static void battery_gauge_task(void) {
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_sampling = GAUGE_REFRESH_WAIT;
     }
-}
-
-#ifdef VIA_ENABLE
-static bool read_charge_input(void) {
-    // Stock firmware samples PIO0_17 alongside the ADC. Its electrical role is unverified.
-    palSetLineMode(A17, MODE_DIR_IN | MODE_MODE_INACTIVE | MODE_AD_DIGITAL);
-    return palReadLine(A17);
-}
-
-static void write_u16(uint8_t *output, uint16_t value) {
-    output[0] = value >> 8;
-    output[1] = value & 0xFF;
-}
-
-void snowfox_battery_via_read(uint8_t *data) {
-    const battery_reading_t reading = read_battery();
-    data[3] = BATTERY_DIAGNOSTICS_VERSION;
-    data[4] = reading.count;
-    data[5] = (LPC_USB->DEVCMDSTAT & USB_VBUS_PRESENT) != 0;
-    write_u16(&data[6], reading.average);
-    write_u16(&data[8], reading.minimum);
-    write_u16(&data[10], reading.maximum);
-    data[12] = read_charge_input();
-    data[13] = gauge_cached_level;
-    data[14] = rgb_sag_correction();
-}
-
-bool snowfox_battery_capture_arm(uint16_t interval_seconds) {
-    if (interval_seconds < 5 || interval_seconds > 3600 || !usb_connected_state()) {
-        return false;
-    }
-    capture_interval_seconds = interval_seconds;
-    capture_count = 0;
-    capture_started = timer_read32();
-    capture_state = CAPTURE_ARMED;
-    return true;
-}
-
-static void battery_capture_task(void) {
-    if (capture_state != CAPTURE_ARMED && capture_state != CAPTURE_RECORDING) {
-        return;
-    }
-    if (capture_state == CAPTURE_ARMED && timer_elapsed32(capture_started) >= CAPTURE_ARM_TIMEOUT_MS) {
-        capture_state = CAPTURE_EMPTY;
-        return;
-    }
-
-    if (usb_connected_state()) {
-        if (capture_state == CAPTURE_RECORDING) {
-            capture_state = CAPTURE_COMPLETE;
-        }
-        return;
-    }
-
-    if (capture_state == CAPTURE_ARMED) {
-        capture_started = timer_read32();
-        capture_next_ms = CAPTURE_SETTLE_MS;
-        capture_adc_warmed = false;
-        capture_state = CAPTURE_RECORDING;
-    }
-
-    const uint32_t elapsed = timer_elapsed32(capture_started);
-    if (elapsed < capture_next_ms) {
-        return;
-    }
-
-    const battery_reading_t reading = read_battery();
-    if (!capture_adc_warmed) {
-        // The first complete batch after idle can be an outlier even with a discarded conversion.
-        capture_adc_warmed = true;
-        capture_next_ms = elapsed + CAPTURE_WARMUP_MS;
-        return;
-    }
-
-    uint8_t brightness = 0;
-#ifdef RGB_MATRIX_ENABLE
-    if (rgb_matrix_is_enabled()) {
-        brightness = rgb_matrix_get_val();
-    }
-#endif
-    capture[capture_count++] = (capture_sample_t){
-        .elapsed_seconds = elapsed / 1000u,
-        .adc = reading,
-        .brightness = brightness,
-        .charge_input = read_charge_input(),
-    };
-    capture_next_ms = elapsed + (uint32_t)capture_interval_seconds * 1000u;
-    if (capture_count == CAPTURE_CAPACITY) {
-        capture_state = CAPTURE_COMPLETE;
-    }
-}
-
-bool snowfox_battery_capture_read(uint8_t *data) {
-    const uint8_t index = data[3];
-    if (index == CAPTURE_STATUS) {
-        data[4] = CAPTURE_VERSION;
-        data[5] = capture_state;
-        data[6] = capture_count;
-        data[7] = CAPTURE_CAPACITY;
-        write_u16(&data[8], capture_interval_seconds);
-        return true;
-    }
-    if (index >= capture_count) {
-        return false;
-    }
-
-    const capture_sample_t *sample = &capture[index];
-    write_u16(&data[4], sample->elapsed_seconds >> 16);
-    write_u16(&data[6], sample->elapsed_seconds);
-    write_u16(&data[8], sample->adc.average);
-    write_u16(&data[10], sample->adc.minimum);
-    write_u16(&data[12], sample->adc.maximum);
-    data[14] = sample->adc.count;
-    data[15] = sample->brightness;
-    data[16] = sample->charge_input;
-    return true;
-}
-#endif
-
-void snowfox_battery_task(void) {
-    battery_gauge_task();
-#ifdef VIA_ENABLE
-    battery_capture_task();
-#endif
 }

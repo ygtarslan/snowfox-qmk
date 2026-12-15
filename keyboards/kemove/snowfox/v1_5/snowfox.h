@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+bool snowfox_usb_power_present(void);
+
 #define SNOWFOX_RADIO_SETTINGS 0x53465000u
 #define SNOWFOX_RADIO_SELECTION_BITS 0x07u
 #define SNOWFOX_GAUGE_READY 0x08u
@@ -32,6 +34,12 @@ static inline uint32_t snowfox_via_settings(void) {
 #define SNOWFOX_HOST_PROFILE_COUNT 4
 void snowfox_profiles_init(void);
 void snowfox_profile_select(uint8_t layer);
+#ifdef RGB_MATRIX_ENABLE
+void snowfox_profile_lighting_enable(void);
+void snowfox_profile_lighting_changed(uint8_t profile);
+void snowfox_profile_lighting_cancel(void);
+bool snowfox_usb_host_traffic(void);
+#endif
 uint8_t snowfox_host_profile_get(uint8_t host);
 bool snowfox_host_profile_set(uint8_t host, uint8_t preference);
 

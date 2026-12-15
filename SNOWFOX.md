@@ -239,6 +239,12 @@ On v0.6.2 the owner verified Bluetooth reconnect after toggling the Mac's Blueto
 
 VIA Power → Battery → RGB idle timeout offers Off, 1, 3, 5, and 10 minutes. Three minutes is the default, and VIA saves the setting in EEPROM alongside the existing board preferences. The timer turns off the main RGB effect when USB data is inactive. Matrix activity resumes the effect without intercepting the key event. A held key keeps the effect awake. Manually disabled RGB stays disabled, and lock and on-demand indicators can still display while the main effect is idle.
 
+On v0.6.7, the owner verified on the Mac that both a quick tap and a modifier shortcut worked on the first attempt after the RGB idle timeout.
+
+On v0.6.7 with USB unplugged, the owner tested a tap with the Mac's Bluetooth switched off and a second tap after reconnect. TextEdit showed both taps in order in two trials (`ab` and `xy`). For the second trial, macOS had already removed the Snowfox Bluetooth HID device before the test tap and registered it again after Bluetooth was restored. The host trace confirms the disconnect. It does not identify which layer retained the first tap.
+
+The equivalent Windows test failed twice. After the owner tapped `A` once with Windows Bluetooth off, Notepad received repeated `A` input after reconnect until the keyboard was disconnected. The second test also accepted `B` before `A` continued repeating. The result is consistent with a held key report whose release did not take effect. The LPC-to-radio and on-air report sequences were not captured in these tests.
+
 The short v0.6.2 unplugged capture completed with RGB off. The 16 batches over 7–82 seconds had a median of 650 ADC counts and a range of 639–653. PIO0_17 stayed low. The wired baseline immediately before unplugging reported ten bars and 656–662 counts. This short run establishes a near-full starting point for the idle and discharge tests.
 
 ## Host profiles and VIA labels v0.6.4
@@ -280,6 +286,68 @@ VIA **Connections → USB → Rollover** shows the saved QMK setting and offers 
 The connected Snowfox's stock Bluetooth HID descriptor declares report ID 1 with eight modifier bits and an array of six ordinary key usages. Its other reports cover media, system control, and non-keyboard data. The descriptor has no NKRO keyboard report, and the LPC-to-radio driver uses the six-slot format. The USB setting leaves Bluetooth rollover at six ordinary keys plus modifiers.
 
 The installed v0.6.7 image matched the full flash readback. The keymaps, macros, layout options, RGB, selected host, host profiles, and RGB idle choice matched the verified v0.6.6 snapshot. VIA initially read 6-key compatibility and successfully read both choices after setting them. The owner confirmed that A, S, D, F, J, K, and L all registered simultaneously in VIA Key Tester over USB with NKRO enabled.
+
+## Bluetooth reconnect key-state sync v0.6.8
+
+The firmware still clears the report queue when the radio confirms a new link. It then resends the current keyboard state three times at staggered intervals, starting once the selected Bluetooth link is the typing output and the ordinary report queue has cleared. Retries take the live state at send time. A held key remains held, a released key remains absent, and a slot change or manual disconnect cancels the sync. Offline checks exercised the spacing, release and held-key cases, UART backpressure, output changes, and timer wrap.
+
+The installed v0.6.8 image matched its full flash readback and USB NKRO remained enabled. In the Windows retest, Notepad still showed `ab` followed by repeated `A` input after reconnect. The added state reports did not resolve the observed issue.
+
+The v0.6.9 diagnostic build can record the last 24 events of an explicitly armed reconnect test in RAM. The trace distinguishes radio events, QMK keyboard state, and keyboard frames queued to UART. It records only the presence of the two test keys A and B, any other key, and modifiers. It cannot observe the module's actual Bluetooth transmissions.
+
+## USB plug-in lighting cue v0.7.2
+
+When the USB data connection becomes active, a pure red sweep goes left to right and back once over physical rows 2, 3, and 4. Each pass takes 840 ms. The leading band reaches full PWM at factory LED current even when regular RGB is off or dimmed. Leaving wired mode clears the sweep and arms it for the next activation.
+
+On the tested board, the USB controller and GPIO pad reports both stayed high across cable changes. v0.7.1 played the cue on battery startup and failed the live replug test. v0.7.2 uses the USB-active state that already gives typing priority to USB. The resulting cue requires a USB data host. Offline checks verified all 39 LEDs, one sweep per USB activation, a quiet battery startup, replug, disconnect, and suspend. This build also includes the Bluetooth reconnect trace.
+
+On a Mac replug, v0.7.2 played one round trip over the correct rows after a brief red flash on Tab, Caps Lock, and left Shift. v0.7.3 waits for 200 ms of continuous wired mode, then wakes the LED drivers with the sweep rows dark for 64 ms before starting the same animation. Offline timing checks cover a transient activation, one complete round trip, replug, and cancellation on disconnect or suspend.
+
+The v0.7.3 flash readback and VIA settings matched. On a Mac replug with regular RGB off, the owner confirmed one smooth round trip without the initial flash.
+
+The owner later reported a red sweep during unplugged Bluetooth slot selection on v0.7.3. v0.7.4 requires advances in the USB controller's frame counter throughout the wired settle window. A wake event or stale active state without ongoing host traffic cannot start the cue. Offline checks cover an unplugged wake, counter rollover, a sustained connection, disconnect, replug, and suspend.
+
+On v0.7.4 the owner confirmed that the red sweep only played on the Mac replug and reported extra violet and cyan profile breaths after connecting the cable. In v0.7.5 the USB handoff still applies its profile immediately and leaves the visual confirmation to the red sweep. Manual profile changes play their usual breath. An automatic Bluetooth profile change applies immediately and plays its breath after the slot stays active for 300 ms.
+
+On v0.7.5, replugging from the Mac profile showed just the red sweep. Replugging from an established Windows Bluetooth connection still briefly lit the board cyan. v0.7.6 compares Bluetooth profile feedback with the last settled Bluetooth profile and suppresses automatic Bluetooth breaths when USB traffic is present. Simulated tests covered a temporary return to the same Windows slot between USB activations and a genuine Bluetooth profile change.
+
+The v0.7.6 flash readback and VIA settings matched. The owner confirmed one red round trip when replugging from a working Windows Bluetooth connection into the Mac.
+
+## Windows reconnect trace on v0.7.6
+
+The Windows test again produced `ab` followed by repeated `a`. At 44.16 s QMK reported A and B together, and the same state was queued to the radio UART. At 44.30 s QMK released B while still reporting A. The first subsequent all-up QMK report was at 50.33 s, followed by radio disconnect events at 50.68 s and 50.70 s. This places the held A in QMK's report before the radio link. The 24-entry trace was full and did not retain the original A tap. It does not show whether the matrix registered the release or why A stayed in the report.
+
+v0.7.7 added the physical A switch, debounced A state, A action dispatch, and both QMK keyboard report buffers to the trace. The first captured tap went through press, release, and an empty UART report. The buffer filled on a second press before its release. On v0.7.8, the explicitly armed trace starts with Fn+Right Shift. It records only changes in A/B report presence and preserves the earliest events if the buffer fills.
+
+The v0.7.8 capture showed a clean physical A press at 14.04 s and release at 14.17 s. QMK registered the press in 6KRO. USB briefly became active before the release, which was dispatched in NKRO, leaving A in the 6KRO buffer. After reconnect, the B press and release sent A+B and then A to the radio. v0.7.9 removes a released key from both report buffers and clears both on a keyboard reset. The report-level regression reproduced the stale A with the previous implementation and passed with the fix, including the inverse NKRO-to-6KRO transition and the build without NKRO.
+
+The v0.7.9 application readback matched. On the Windows retest, Notepad showed only the B tapped after reconnect. The A tapped while Bluetooth was off produced no text or repeat. The post-test trace returned zero entries. VIA settings matched the backup with Bluetooth Host 2 selected, and wired NKRO remained enabled.
+
+## Production firmware v0.8.0
+
+The production build removes the Bluetooth key-event trace and counters, raw LED register readback, raw profile inspection, and ADC calibration capture and readback. The battery gauge, Bluetooth status and controls, per-host profiles, lighting, and QMK key-release fix remain available. Archived captures and the v0.7.9 application are retained locally under `build/independent-snowfox/`. The battery diagnostic utility requires the archived diagnostic firmware.
+
+The VIA build uses 49,904 application bytes and leaves 608 bytes of RAM outside static allocations and stacks, freeing 1,952 bytes of flash and 416 bytes of RAM compared with v0.7.9. The full on-device readback matched. All 15 controls in the existing VIA definition replied over USB. Live tests changed and restored wired NKRO, RGB effect speed, RGB idle timeout, and the Host 3 profile. The former six diagnostic IDs returned VIA's unhandled response on read and write.
+
+The owner confirmed the wired battery gauge, typing after switching to both Bluetooth hosts, and a single red sweep on the Mac replug.
+
+## USB sweep v0.8.1
+
+The plug-in cue uses a fast fade-in and a longer afterglow for each key. The outgoing trail overlaps the return at the right edge, and the final trail fades away on the left. The staggered end keys peak together across the three rows. The cue still runs once at full red on a wired connection, and the regular backlight fades back in as the trail clears. Offline checks exercised the timings, all 39 target LEDs, and the USB trigger.
+
+The application readback and VIA settings matched. With regular RGB off, the owner confirmed a smooth left entry, right turnaround, and final left fade on a Mac replug. With RGB on, the owner confirmed that the regular backlight faded back in smoothly.
+
+## Single-row USB sweep experiment v0.8.2
+
+The plug-in cue runs across the 13 keys from Caps Lock to Enter. It follows the same timing and brightness curve as v0.8.1. The v0.8.1 three-row build remains available locally.
+
+The full application readback and VIA settings matched. On a Mac replug with regular RGB off, the owner confirmed one smooth round trip confined to the Caps Lock row.
+
+## Tab row USB sweep v0.8.3
+
+The final plug-in cue runs across the 14 keys from Tab to Backslash and back once. A single row gives the scanner a thin red bar across the keyboard. The v0.8.2 Caps Lock row build remains available locally for comparison.
+
+The full application readback matched. The first reboot loaded brightness 159. Restoring the pre-flash brightness of 255 brought all VIA settings back to the backup. The owner confirmed one smooth round trip confined to the Tab row.
 
 ## Automatic VIA discovery
 

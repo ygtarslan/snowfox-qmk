@@ -19,12 +19,16 @@ void snowfox_lighting_suspend(void);
 uint32_t snowfox_lighting_load(void);
 void snowfox_lighting_set_indicator(snowfox_indicator_t slot, uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
 void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t opacity);
+bool snowfox_lighting_set_usb_sweep(bool wired, uint16_t elapsed);
+
+static inline uint8_t snowfox_lighting_ease(uint8_t value) {
+    const uint32_t scale = UINT8_MAX * UINT8_MAX;
+    return ((uint32_t)value * value * (3 * UINT8_MAX - 2 * value) + scale / 2) / scale;
+}
 
 #ifdef VIA_ENABLE
 void snowfox_rgb_idle_load(void);
 uint8_t snowfox_rgb_idle_get(void);
 bool snowfox_rgb_idle_set(uint8_t choice);
 bool snowfox_rgb_idle_save(void);
-enum { SNOWFOX_LIGHTING_DIAGNOSTICS_SIZE = 15 };
-bool snowfox_lighting_diagnostics(uint8_t *data);
 #endif

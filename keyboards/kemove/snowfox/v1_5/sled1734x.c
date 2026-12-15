@@ -5,10 +5,10 @@
 enum {
     CHIP_COUNT = 2,
     CHANNELS_PER_CHIP = 144,
+    KEYS_PER_CHIP = CHANNELS_PER_CHIP / 3,
     FRAME_PAGE = 0x00,
     FUNCTION_PAGE = 0x0B,
     SPI_WRITE = 0x20,
-    SPI_READ = 0xA0,
 
     FRAME_ENABLE = 0x00,
     FRAME_BLINK = 0x12,
@@ -51,6 +51,8 @@ static uint8_t enabled_channels[CHIP_COUNT][CHANNELS_PER_CHIP / 8];
 static uint8_t current[CHIP_COUNT];
 static uint8_t tint_color[3];
 static uint8_t tint_opacity;
+static bool usb_sweep_active;
+static uint16_t usb_sweep_elapsed;
 static struct {
     uint8_t chip;
     uint8_t channel;
@@ -74,40 +76,6 @@ static void write_function(uint8_t reg, uint8_t value) {
         write_page(chip, FUNCTION_PAGE, reg, &value, 1);
     }
 }
-
-#ifdef VIA_ENABLE
-static uint8_t read_function(uint8_t chip, uint8_t reg) {
-    const uint8_t header[] = {SPI_READ | FUNCTION_PAGE, reg};
-    uint8_t value = 0;
-    palClearLine(chip_select[chip]);
-    spiSend(&SPID1, sizeof(header), header);
-    spiReceive(&SPID1, 1, &value);
-    palSetLine(chip_select[chip]);
-    return value;
-}
-
-bool snowfox_lighting_diagnostics(uint8_t *data) {
-    const uint8_t index = data[3];
-    if (index >= RGB_MATRIX_LED_COUNT) {
-        return false;
-    }
-    const uint8_t chip = red_channel[index] / CHANNELS_PER_CHIP;
-    const uint8_t channel = red_channel[index] % CHANNELS_PER_CHIP;
-    data[4] = 1; // Reply format version.
-    data[5] = rgb_matrix_get_val();
-    data[6] = powered;
-    data[7] = 0x80 | (current[chip] - MIN_CURRENT);
-    data[8] = read_function(0, REG_CURRENT);
-    data[9] = read_function(1, REG_CURRENT);
-    data[10] = read_function(0, REG_DISPLAY);
-    data[11] = read_function(1, REG_DISPLAY);
-    // The chip cannot read PWM registers while lit. Report the last transmitted frame.
-    data[12] = sent[chip][channel];
-    data[13] = sent[chip][channel + 12];
-    data[14] = sent[chip][channel + 24];
-    return true;
-}
-#endif
 
 static void set_power(bool on) {
     if (powered != on) {
@@ -191,7 +159,72 @@ void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t
     tint_opacity = opacity;
 }
 
+enum {
+    SWEEP_ROW_Y = 16, // Tab through Backslash.
+    SWEEP_LEFT_EDGE = 4,
+    SWEEP_RIGHT_EDGE = 220,
+    SWEEP_DARK_MS = 64,
+    SWEEP_RISE_MS = 88,
+    SWEEP_PEAK_HALF_MS = 32,
+    SWEEP_PASS_MS = 760,
+    SWEEP_TURN_MS = 32,
+    SWEEP_TAIL_MS = 212,
+    SWEEP_FIRST_PEAK = SWEEP_DARK_MS + SWEEP_RISE_MS + SWEEP_PEAK_HALF_MS,
+    SWEEP_LAST_PEAK = SWEEP_FIRST_PEAK + 2 * SWEEP_PASS_MS + SWEEP_TURN_MS,
+    SWEEP_END_MS = SWEEP_LAST_PEAK + SWEEP_PEAK_HALF_MS + SWEEP_TAIL_MS,
+    SWEEP_BACKGROUND_RETURN_MS = 96,
+};
+
+bool snowfox_lighting_set_usb_sweep(bool wired, uint16_t elapsed) {
+    usb_sweep_elapsed = elapsed;
+    usb_sweep_active = wired && elapsed < SWEEP_END_MS;
+    return usb_sweep_active;
+}
+
+static uint8_t usb_sweep_pulse(uint16_t peak) {
+    const int16_t since_peak = (int16_t)usb_sweep_elapsed - (int16_t)peak;
+    if (since_peak < -SWEEP_PEAK_HALF_MS) {
+        const uint16_t before = MIN(SWEEP_RISE_MS, -since_peak - SWEEP_PEAK_HALF_MS);
+        return snowfox_lighting_ease((SWEEP_RISE_MS - before) * UINT8_MAX / SWEEP_RISE_MS);
+    }
+    const uint16_t after = MIN(SWEEP_TAIL_MS, MAX(0, since_peak - SWEEP_PEAK_HALF_MS));
+    return snowfox_lighting_ease((SWEEP_TAIL_MS - after) * UINT8_MAX / SWEEP_TAIL_MS);
+}
+
+static uint8_t usb_sweep_background(void) {
+    if (!usb_sweep_active) {
+        return UINT8_MAX;
+    }
+    if (usb_sweep_elapsed < SWEEP_FIRST_PEAK) {
+        const uint16_t elapsed = MAX(0, (int16_t)usb_sweep_elapsed - SWEEP_DARK_MS);
+        return snowfox_lighting_ease((SWEEP_FIRST_PEAK - SWEEP_DARK_MS - elapsed) * UINT8_MAX /
+                                   (SWEEP_FIRST_PEAK - SWEEP_DARK_MS));
+    }
+    const uint16_t restore = MAX(0, (int16_t)usb_sweep_elapsed - (SWEEP_END_MS - SWEEP_BACKGROUND_RETURN_MS));
+    return snowfox_lighting_ease(restore * UINT8_MAX / SWEEP_BACKGROUND_RETURN_MS);
+}
+
+static void usb_sweep_pixels(uint8_t chip, uint8_t *red, uint8_t *mask) {
+    for (uint8_t led = 0; led < RGB_MATRIX_LED_COUNT; ++led) {
+        const led_point_t point = g_led_config.point[led];
+        const uint8_t channel = red_channel[led];
+        if (point.y != SWEEP_ROW_Y || channel / CHANNELS_PER_CHIP != chip) {
+            continue;
+        }
+        const uint8_t sink = channel % CHANNELS_PER_CHIP;
+        const uint8_t key = (sink / 36) * 12 + sink % 12;
+        // Each pass leaves its own fading trail.
+        const uint16_t travel = (uint32_t)(point.x - SWEEP_LEFT_EDGE) * SWEEP_PASS_MS /
+                                (SWEEP_RIGHT_EDGE - SWEEP_LEFT_EDGE);
+        const uint8_t outgoing = usb_sweep_pulse(SWEEP_FIRST_PEAK + travel);
+        const uint8_t returning = usb_sweep_pulse(SWEEP_LAST_PEAK - travel);
+        red[key] = MAX(outgoing, returning);
+        mask[key / 8] |= 1u << (key % 8);
+    }
+}
+
 static void lighting_flush(void) {
+    const uint8_t sweep_background = usb_sweep_background();
     const uint8_t base_weight = UINT8_MAX - tint_opacity;
     const uint16_t ceiling = (rgb_matrix_get_val() * base_weight + 127) / UINT8_MAX + tint_opacity;
     const uint8_t backlight_current = MAX(MIN_CURRENT, (ceiling * MAX_CURRENT + 254) / UINT8_MAX);
@@ -200,8 +233,13 @@ static void lighting_flush(void) {
     uint32_t load = 0;
     for (uint8_t chip = 0; chip < CHIP_COUNT; ++chip) {
         // The driver shares one current setting per chip. PWM compensates the other LEDs on that chip.
-        uint8_t units = backlight_current;
+        uint8_t units = usb_sweep_active ? MAX_CURRENT : backlight_current;
         uint8_t untinted[CHANNELS_PER_CHIP / 8] = {0};
+        uint8_t sweep_red[KEYS_PER_CHIP];
+        uint8_t sweep_mask[KEYS_PER_CHIP / 8] = {0};
+        if (usb_sweep_active) {
+            usb_sweep_pixels(chip, sweep_red, sweep_mask);
+        }
         rgb_t saved[SNOWFOX_INDICATOR_COUNT];
         for (uint8_t slot = 0; slot < SNOWFOX_INDICATOR_COUNT; ++slot) {
             if (indicator[slot].chip != chip) {
@@ -234,6 +272,13 @@ static void lighting_flush(void) {
                 const uint8_t hue = tint_color[(channel / 12) % 3];
                 value = (value * base_weight + hue * tint_opacity + 127) / UINT8_MAX;
             }
+            if (usb_sweep_active) {
+                const uint8_t key = (channel / 36) * 12 + channel % 12;
+                if (sweep_mask[key / 8] & (1u << (key % 8))) {
+                    const uint8_t cue_red = channel % 36 < 12 ? sweep_red[key] : 0;
+                    value = MIN(UINT8_MAX, (value * sweep_background + 127) / UINT8_MAX + cue_red);
+                }
+            }
             const uint8_t duty = MIN(255u, (unsigned)value * MAX_CURRENT / units);
             any_lit |= duty != 0;
             chip_pwm += duty;
@@ -261,9 +306,11 @@ static void lighting_flush(void) {
     }
 
     lighting_load = load;
-    if (any_lit) {
+    // Keep the drivers awake through the sweep's dark frames.
+    if (any_lit || usb_sweep_active) {
         set_power(true);
-    } else if (lit) {
+    }
+    if (!any_lit && lit) {
         dark_since = timer_read();
     }
     lit = any_lit;
@@ -274,7 +321,7 @@ uint32_t snowfox_lighting_load(void) {
 }
 
 void snowfox_lighting_idle(void) {
-    if (powered && !lit && timer_elapsed(dark_since) >= DARK_SLEEP_MS) {
+    if (powered && !lit && !usb_sweep_active && timer_elapsed(dark_since) >= DARK_SLEEP_MS) {
         set_power(false);
     }
 }

@@ -10,6 +10,35 @@ enum { PROFILE_REMEMBER, PROFILE_MAC, PROFILE_WINDOWS };
 
 static uint8_t active_host = NO_PROFILE_HOST;
 static uint8_t host_profiles;
+#ifdef RGB_MATRIX_ENABLE
+static bool lighting_ready;
+static bool applying_host_profile;
+static bool bluetooth_profile_pending;
+static layer_state_t last_bluetooth_profile;
+static layer_state_t previous_host_profile;
+static uint32_t host_changed_at;
+
+static bool is_bluetooth_host(uint8_t host) {
+    return host != USB_PROFILE && host != NO_PROFILE_HOST;
+}
+
+layer_state_t default_layer_state_set_kb(layer_state_t state) {
+    state = default_layer_state_set_user(state);
+    if (lighting_ready && !applying_host_profile && state != default_layer_state &&
+        (state == ((layer_state_t)1 << SNOWFOX_MAC) || state == ((layer_state_t)1 << SNOWFOX_WINDOWS))) {
+        if (is_bluetooth_host(active_host)) {
+            last_bluetooth_profile = state;
+            bluetooth_profile_pending = false;
+        }
+        snowfox_profile_lighting_changed(get_highest_layer(state));
+    }
+    return state;
+}
+
+void snowfox_profile_lighting_enable(void) {
+    lighting_ready = true;
+}
+#endif
 
 void snowfox_profiles_init(void) {
 #ifdef VIA_ENABLE
@@ -85,9 +114,34 @@ void matrix_scan_kb(void) {
         active_host = host;
         // Sync QMK's report destination and base layer before resolving this scan's keys.
         host_task();
+#ifdef RGB_MATRIX_ENABLE
+        previous_host_profile = default_layer_state;
+        applying_host_profile = true;
+#endif
         if (host != NO_PROFILE_HOST) {
             apply_host_profile(host);
         }
+#ifdef RGB_MATRIX_ENABLE
+        applying_host_profile = false;
+        bluetooth_profile_pending = lighting_ready && is_bluetooth_host(host);
+        host_changed_at = timer_read32();
+        if (host == USB_PROFILE) {
+            snowfox_profile_lighting_cancel();
+        }
+#endif
     }
+#ifdef RGB_MATRIX_ENABLE
+    // Let the transport settle before showing an automatic Bluetooth profile change.
+    if (bluetooth_profile_pending && timer_elapsed32(host_changed_at) >= 300) {
+        bluetooth_profile_pending = false;
+        const layer_state_t previous = last_bluetooth_profile ? last_bluetooth_profile : previous_host_profile;
+        last_bluetooth_profile = default_layer_state;
+        if (!snowfox_usb_host_traffic() && default_layer_state != previous &&
+            (default_layer_state == ((layer_state_t)1 << SNOWFOX_MAC) ||
+             default_layer_state == ((layer_state_t)1 << SNOWFOX_WINDOWS))) {
+            snowfox_profile_lighting_changed(get_highest_layer(default_layer_state));
+        }
+    }
+#endif
     matrix_scan_user();
 }

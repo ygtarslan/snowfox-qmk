@@ -12,10 +12,15 @@
 #define DFU_REQUEST (*(volatile uint32_t *)0x100001F0u)
 #define DFU_REQUEST_VALUE 0xDEADBEEFu
 #define FACTORY_RESET_HOLD_MS 3000
+#define USB_VBUS_PRESENT (1u << 28)
 
 void early_hardware_init_post(void) {
     // On battery power, an unplugged VBUS sense input must read low.
     palSetLineMode(LINE_USBVBUS, MODE_FUNC_ALT1 | MODE_MODE_PULL_DOWN | MODE_AD_DIGITAL);
+}
+
+bool snowfox_usb_power_present(void) {
+    return (LPC_USB->DEVCMDSTAT & USB_VBUS_PRESENT) != 0;
 }
 
 void keyboard_pre_init_kb(void) {
@@ -27,17 +32,6 @@ void keyboard_pre_init_kb(void) {
 
 #ifdef RGB_MATRIX_ENABLE
 void snowfox_lighting_task(void);
-void snowfox_profile_lighting_changed(uint8_t profile);
-static bool profile_lighting_ready;
-
-layer_state_t default_layer_state_set_kb(layer_state_t state) {
-    state = default_layer_state_set_user(state);
-    if (profile_lighting_ready && state != default_layer_state &&
-        (state == ((layer_state_t)1 << SNOWFOX_MAC) || state == ((layer_state_t)1 << SNOWFOX_WINDOWS))) {
-        snowfox_profile_lighting_changed(get_highest_layer(state));
-    }
-    return state;
-}
 #endif
 
 void housekeeping_task_kb(void) {
@@ -140,7 +134,7 @@ void keyboard_post_init_kb(void) {
 #endif
     keyboard_post_init_user();
 #ifdef RGB_MATRIX_ENABLE
-    profile_lighting_ready = true;
+    snowfox_profile_lighting_enable();
 #endif
 }
 

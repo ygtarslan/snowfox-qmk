@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include QMK_KEYBOARD_H
 #include "via.h"
-#include "battery.h"
 #include "dynamic_keymap.h"
 #include "keymap_introspection.h"
 #include "snowfox.h"
@@ -17,18 +16,13 @@
 #endif
 
 enum {
-    PROFILE_STATUS = 0x10,
-    BATTERY_DIAGNOSTICS = 0x20,
-    BATTERY_CAPTURE = 0x21,
     RADIO_STATUS = 0x30,
     RADIO_SLOT = 0x31,
     RADIO_PAIR = 0x32,
-    RADIO_DIAGNOSTICS = 0x33,
     RADIO_CONNECT_SELECTED = 0x34,
     RADIO_DISCONNECT_SELECTED = 0x35,
     HOST_PROFILE_USB = 0x36, // USB and Bluetooth slots 1–3 are consecutive.
     USB_ROLLOVER = 0x3A,
-    LIGHTING_DIAGNOSTICS = 0x40,
     RGB_IDLE_TIMEOUT = 0x41,
 };
 
@@ -374,22 +368,7 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
     }
 
     if (data[0] == id_custom_get_value) {
-        if (data[2] == PROFILE_STATUS && length >= 5) {
-            data[3] = get_highest_layer(default_layer_state);
-            data[4] = layer_state;
-            return;
-        }
-        if (data[2] == BATTERY_DIAGNOSTICS && length >= SNOWFOX_BATTERY_DIAGNOSTICS_SIZE) {
-            snowfox_battery_via_read(data);
-            return;
-        }
-        if (data[2] == BATTERY_CAPTURE && length >= SNOWFOX_BATTERY_CAPTURE_SIZE && snowfox_battery_capture_read(data)) {
-            return;
-        }
 #ifdef RGB_MATRIX_ENABLE
-        if (data[2] == LIGHTING_DIAGNOSTICS && length >= SNOWFOX_LIGHTING_DIAGNOSTICS_SIZE && snowfox_lighting_diagnostics(data)) {
-            return;
-        }
         if (data[2] == RGB_IDLE_TIMEOUT) {
             data[3] = snowfox_rgb_idle_get();
             return;
@@ -411,18 +390,7 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
             data[3] = 0;
             return;
         }
-        if (data[2] == RADIO_DIAGNOSTICS && length >= 3 + SNOWFOX_RADIO_DIAGNOSTICS_SIZE) {
-            snowfox_radio_diagnostics(data + 3);
-            return;
-        }
 #endif
-    }
-
-    if (data[0] == id_custom_set_value && data[2] == BATTERY_CAPTURE && length >= 5) {
-        if (!snowfox_battery_capture_arm((uint16_t)data[3] << 8 | data[4])) {
-            data[0] = id_unhandled;
-        }
-        return;
     }
 
 #ifdef RGB_MATRIX_ENABLE

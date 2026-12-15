@@ -68,6 +68,12 @@ static uint32_t profile_started;
 static uint8_t profile_from_opacity, profile_opacity;
 static rgb_t profile_from_color, profile_tint, profile_target;
 
+void snowfox_profile_lighting_cancel(void) {
+    profile_breathing = false;
+    profile_opacity = 0;
+    snowfox_lighting_set_tint(0, 0, 0, 0);
+}
+
 void snowfox_profile_lighting_changed(uint8_t profile) {
     profile_started = timer_read32();
     profile_breathing = true;
@@ -78,11 +84,6 @@ void snowfox_profile_lighting_changed(uint8_t profile) {
 
 static uint8_t interpolate(uint8_t from, uint8_t to, uint8_t amount) {
     return (from * (UINT8_MAX - amount) + to * amount + UINT8_MAX / 2) / UINT8_MAX;
-}
-
-static uint8_t ease(uint8_t value) {
-    const uint32_t scale = UINT8_MAX * UINT8_MAX;
-    return ((uint32_t)value * value * (3 * UINT8_MAX - 2 * value) + scale / 2) / scale;
 }
 
 static bool show_profile(bool sleeping) {
@@ -104,13 +105,11 @@ static bool show_profile(bool sleeping) {
         static uint16_t last_frame;
         const uint32_t elapsed = timer_elapsed32(profile_started);
         if (sleeping || elapsed >= BREATH_MS) {
-            profile_breathing = false;
-            profile_opacity = 0;
-            snowfox_lighting_set_tint(0, 0, 0, 0);
+            snowfox_profile_lighting_cancel();
         } else if (timer_elapsed(last_frame) >= FRAME_MS) {
             last_frame = timer_read();
             if (elapsed < RISE_MS) {
-                const uint8_t progress = ease(elapsed * UINT8_MAX / RISE_MS);
+                const uint8_t progress = snowfox_lighting_ease(elapsed * UINT8_MAX / RISE_MS);
                 profile_opacity = interpolate(profile_from_opacity, UINT8_MAX, progress);
                 profile_tint = (rgb_t){
                     interpolate(profile_from_color.r, profile_target.r, progress),
@@ -121,7 +120,7 @@ static bool show_profile(bool sleeping) {
                 profile_opacity = UINT8_MAX;
                 profile_tint = profile_target;
             } else {
-                const uint8_t progress = ease((elapsed - FADE_START_MS) * UINT8_MAX / FADE_MS);
+                const uint8_t progress = snowfox_lighting_ease((elapsed - FADE_START_MS) * UINT8_MAX / FADE_MS);
                 profile_opacity = UINT8_MAX - progress;
                 profile_tint = profile_target;
             }
@@ -188,7 +187,7 @@ static bool show_battery(void) {
                 // A plateau half a key wide on either side keeps the nearest key at full output.
                 const int16_t falloff = distance < 0 ? -distance - KEY_WIDTH / 2 : (distance - KEY_WIDTH / 2) / 2;
                 const uint32_t linear = UINT8_MAX - MIN(UINT8_MAX, MAX(0, falloff));
-                brightness = ease(linear);
+                brightness = snowfox_lighting_ease(linear);
             }
             const uint8_t red = level <= 6 ? brightness : 0;
             const uint8_t green = level >= 3 ? brightness : 0;
@@ -199,6 +198,59 @@ static bool show_battery(void) {
         was_gliding = gliding;
     }
     return level != SNOWFOX_BATTERY_HIDDEN;
+}
+
+bool snowfox_usb_host_traffic(void) {
+    enum { FRAME_TIMEOUT_MS = 16 };
+    static uint16_t last_frame;
+    static uint32_t last_activity;
+    static bool saw_traffic;
+    const uint16_t frame = LPC_USB->INFO & USB_INFO_FRAME_NR_MASK;
+
+    if (frame != last_frame) {
+        last_activity = timer_read32();
+        saw_traffic = true;
+    }
+    last_frame = frame;
+    return saw_traffic && timer_elapsed32(last_activity) < FRAME_TIMEOUT_MS;
+}
+
+static void update_usb_plug_sweep(bool sleeping) {
+    enum { SETTLE_MS = 200, FRAME_MS = 12 };
+    static bool was_wired;
+    static bool pending;
+    static bool active;
+    static uint32_t wired_since;
+    static uint32_t started;
+    static uint16_t last_frame;
+    // USB_ACTIVE can be restored by a bus wakeup. Require actual host traffic.
+    const bool wired = snowfox_usb_host_traffic() && usb_connected_state() && !sleeping;
+    if (wired && !was_wired) {
+        pending = true;
+        wired_since = timer_read32();
+    }
+    was_wired = wired;
+    if (!wired) {
+        pending = false;
+    }
+    if (pending && timer_elapsed32(wired_since) >= SETTLE_MS) {
+        pending = false;
+        active = true;
+        started = timer_read32();
+        last_frame = timer_read() - FRAME_MS;
+    }
+    if (!active) {
+        return;
+    }
+
+    if (wired && timer_elapsed(last_frame) < FRAME_MS) {
+        return;
+    }
+    last_frame = timer_read();
+    active = snowfox_lighting_set_usb_sweep(wired, MIN(timer_elapsed32(started), UINT16_MAX));
+    if (!sleeping) {
+        rgb_matrix_update_pwm_buffers();
+    }
 }
 
 void snowfox_lighting_task(void) {
@@ -241,10 +293,12 @@ void snowfox_lighting_task(void) {
         }
         drew_indicator = showing;
     }
+    update_usb_plug_sweep(suspended || usb_sleep);
 }
 
 void suspend_power_down_kb(void) {
     suspended = true;
+    update_usb_plug_sweep(true);
     snowfox_lighting_suspend();
     suspend_power_down_user();
 }

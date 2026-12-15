@@ -2,6 +2,7 @@
 #include "quantum.h"
 #include "bluetooth.h"
 #include "connection.h"
+#include "host.h"
 #include "radio.h"
 #include "snowfox.h"
 #include "usb_main.h"
@@ -28,7 +29,6 @@ enum {
     RX_LIMIT_PER_SCAN = 32,
 };
 
-#define USB_VBUS_PRESENT (1u << 28)
 
 enum phase { RADIO_STARTUP, RADIO_SWITCH_RATE, RADIO_READY };
 enum link_state { LINK_IDLE, LINK_CONNECTING, LINK_START_PAIR, LINK_PAIRING, LINK_CONNECTED, LINK_DISCONNECTING };
@@ -70,11 +70,6 @@ static snowfox_radio_light_t feedback;
 static char rx[32];
 static uint8_t rx_size;
 static bool rx_truncated;
-static uint8_t last_event;
-static uint8_t vbus_states_seen;
-static uint16_t rx_bytes;
-static uint16_t tx_bytes;
-static uint16_t keyboard_reports;
 
 static radio_report_t queue[REPORT_QUEUE_SIZE];
 static radio_report_t latest[REPORT_KINDS];
@@ -83,10 +78,8 @@ static uint8_t queue_size;
 static bool resync;
 static uint8_t repeat_pending;
 static uint16_t repeat_since[REPORT_KINDS];
-
-static bool usb_power_present(void) {
-    return (LPC_USB->DEVCMDSTAT & USB_VBUS_PRESENT) != 0;
-}
+static uint8_t reconnect_sync_step;
+static uint16_t reconnect_sync_since;
 
 static bool wireless_allowed(void) {
     connection_host_t host = connection_get_host_raw();
@@ -122,7 +115,6 @@ static bool uart_send(const uint8_t *packet, uint8_t length) {
     bool accepted = oqGetEmptyI(&SD1.oqueue) >= length;
     if (accepted) {
         sdWriteI(&SD1, packet, length);
-        tx_bytes += length;
     }
     chSysUnlock();
     return accepted;
@@ -145,14 +137,21 @@ static void reset_reports(void) {
     queue_head = 0;
     queue_size = 0;
     repeat_pending = 0;
+    reconnect_sync_step = 0;
     for (uint8_t i = 0; i < REPORT_KINDS; ++i) {
         latest[i] = (radio_report_t){.kind = i};
     }
     resync = link == LINK_CONNECTED;
 }
 
-static void service_reports(void) {
+static bool send_radio_report(const radio_report_t *report) {
     static const uint8_t payload_size[] = {7, 6, 1};
+    uint8_t frame[15] = {'A', 'T', '+', 'H', 'I', 'D', '=', report->kind + 1};
+    memcpy(frame + 8, report->data, payload_size[report->kind]);
+    return uart_send(frame, 8 + payload_size[report->kind]);
+}
+
+static void service_reports(void) {
     if (resync) {
         resync = false;
         queue_head = 0;
@@ -170,16 +169,30 @@ static void service_reports(void) {
         }
     }
 
-    if (!queue_size) {
-        return;
-    }
-
-    const radio_report_t *report = &queue[queue_head];
-    uint8_t frame[15] = {'A', 'T', '+', 'H', 'I', 'D', '=', report->kind + 1};
-    memcpy(frame + 8, report->data, payload_size[report->kind]);
-    if (uart_send(frame, 8 + payload_size[report->kind])) {
+    if (queue_size && send_radio_report(&queue[queue_head])) {
         queue_head = (queue_head + 1) % REPORT_QUEUE_SIZE;
         --queue_size;
+    }
+}
+
+static void service_reconnect_sync(void) {
+    // The host may start receiving HID reports after the module announces the link.
+    // Resend the live state with spacing, so a held key stays held and a tap stays released.
+    static const uint16_t intervals[] = {100, 200, 450};
+    if (!bluetooth_is_connected()) {
+        reconnect_sync_step = 0;
+        return;
+    }
+    if (!reconnect_sync_step) {
+        reconnect_sync_step = 1;
+        reconnect_sync_since = timer_read();
+        return;
+    }
+    if (reconnect_sync_step <= ARRAY_SIZE(intervals) &&
+        timer_elapsed(reconnect_sync_since) >= intervals[reconnect_sync_step - 1] &&
+        send_radio_report(&latest[KEYBOARD])) {
+        ++reconnect_sync_step;
+        reconnect_sync_since = timer_read();
     }
 }
 
@@ -254,7 +267,6 @@ static void radio_line(const char *line) {
         if (event < 0) {
             return;
         }
-        last_event = event;
         if (link == LINK_DISCONNECTING) {
             if (event == 0x04) {
                 // Paging may have completed just as we sent the disconnect command.
@@ -289,6 +301,8 @@ static void radio_line(const char *line) {
                 break;
             case 0x04:
                 if (!addressing_slot || slot_acknowledged) {
+                    // The module can confirm a reconnect without reporting the earlier drop.
+                    reconnect_sync_step = 0;
                     change_link(LINK_CONNECTED);
                 }
                 break;
@@ -307,7 +321,6 @@ static void drain_radio_rx(void) {
         if (value < 0) {
             break;
         }
-        ++rx_bytes;
         if (value == '\r' || value == '\n') {
             if (rx_size && !rx_truncated) {
                 rx[rx_size] = '\0';
@@ -498,7 +511,6 @@ void bluetooth_task(void) {
         snowfox_radio_select(held_slot, true);
         held_slot = 0;
     }
-    vbus_states_seen |= usb_power_present() ? 2 : 1;
     drain_radio_rx();
 
     if (phase == RADIO_STARTUP) {
@@ -525,6 +537,7 @@ void bluetooth_task(void) {
         if (queue_size || repeat_pending || resync) {
             return;
         }
+        service_reconnect_sync();
     }
     service_link();
 }
@@ -544,9 +557,6 @@ uint8_t bluetooth_keyboard_leds(void) {
 static void submit_radio_report(radio_report_t report, bool repeat) {
     if (!bluetooth_is_connected()) {
         return;
-    }
-    if (report.kind == KEYBOARD) {
-        ++keyboard_reports;
     }
     latest[report.kind] = report;
     queue_report(report);
@@ -693,20 +703,6 @@ snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
     return selected_link() ? RADIO_LIGHT_CONNECTED : user_paused ? RADIO_LIGHT_DISCONNECTED : RADIO_LIGHT_SELECTED;
 }
 
-void snowfox_radio_diagnostics(uint8_t *data) {
-    data[0] = 1; // Reply format version.
-    data[1] = last_event;
-    data[2] = usb_power_present();
-    data[3] = connection_get_host_raw();
-    data[4] = rx_bytes >> 8;
-    data[5] = rx_bytes;
-    data[6] = tx_bytes >> 8;
-    data[7] = tx_bytes;
-    data[8] = keyboard_reports >> 8;
-    data[9] = keyboard_reports;
-    data[10] = vbus_states_seen; // Bit 0 saw VBUS absent. Bit 1 saw VBUS present.
-}
-
 void snowfox_radio_keypress(void) {
     if (snowfox_radio_usb_suspended() && (USB_DRIVER.status & 2u)) {
         static uint16_t last_wake;
@@ -721,6 +717,6 @@ void snowfox_radio_keypress(void) {
 }
 
 bool snowfox_radio_usb_suspended(void) {
-    return usb_power_present() && USB_DRIVER.state == USB_SUSPENDED &&
+    return snowfox_usb_power_present() && USB_DRIVER.state == USB_SUSPENDED &&
            connection_get_host_raw() != CONNECTION_HOST_BLUETOOTH && !bluetooth_is_connected();
 }
