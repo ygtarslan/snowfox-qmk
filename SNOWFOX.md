@@ -349,6 +349,67 @@ The final plug-in cue runs across the 14 keys from Tab to Backslash and back onc
 
 The full application readback matched. The first reboot loaded brightness 159. Restoring the pre-flash brightness of 255 brought all VIA settings back to the backup. The owner confirmed one smooth round trip confined to the Tab row.
 
+## Bluetooth reconnect retest on v0.8.3
+
+The owner ran one Bluetooth-off/on trial each on macOS and Windows with the Snowfox unplugged. They tapped A while host Bluetooth was off, then tapped B once after reconnect and Shift+C five seconds later. TextEdit and Notepad each showed `bC` with no repeats. The Mac's Bluetooth HID interface disappeared and returned throughout the test without a USB connection. The Windows result came from Notepad. These trials verified the first tap and modifier input after reconnect.
+
+## Lighting cue priorities v0.8.4
+
+The regular RGB effect supplies the background. The USB sweep can replace that background on the Tab row, while a profile-change breath can tint the whole board. Dedicated indicators take precedence on their own keys, including the Q/W profile marker during a USB sweep. A held battery gauge or an active USB sweep cancels the decorative profile breath. The gauge and sweep can appear together on their separate rows.
+
+Offline checks reproduced the marker and animation overlaps on v0.8.3 and passed with the new priorities. They also checked independent Caps Lock, F-row lock, and Bluetooth pairing indicators with the main RGB off.
+
+The v0.8.4 application readback and VIA settings matched. The owner confirmed that the active profile marker stayed visible through a Mac replug sweep while holding Fn, and that requesting the battery gauge cleared an active profile breath.
+
+## Bluetooth reconnect timing on v0.8.4
+
+Three same-slot reconnects to the Mac were triggered via VIA while USB stayed attached. VIA reported Connecting by 0.09–0.12 s. Both the radio's connected status and the Mac's Bluetooth HID interface were visible at 2.35–2.48 s. VIA state and HID registration were sampled together, so this measures their combined delay. USB kept typing priority during these trials.
+
+A switch to Host 2 entered Connecting at 1.02 s and reported failure at 12.41 s. The Windows host's availability was unverified during the trial. A switch back to Host 1 entered Connecting at 0.82 s and showed connected status and Mac HID at 2.55 s. Host 1 was selected and connected at the end.
+
+The QMK driver waits 1.8 s after changing the UART rate at power-on and 650 ms after sending a slot selection command, including when the acknowledgement arrives earlier. Automatic retries wait 3 s initially and back off to 48 s after unsuccessful attempts. The manual same-slot reconnect on a running radio bypasses these waits. These timings distinguish firmware scheduling from the combined radio and host connection time.
+
+## Confirmed-slot handoff v0.8.5
+
+A normal connection request can proceed as soon as the radio names the requested slot in a `+KEYBOARD:n` reply. A bare `OK`, pairing, or a request replaced by a newer slot selection still uses the 650 ms settle interval. The automatic reconnect backoff and the slot selection retry are unchanged. Offline checks covered an exact reply, a bare acknowledgement, a wrong or malformed reply, a missing acknowledgement, pairing, rapid selection, and reconnect backoff.
+
+The full v0.8.5 readback and VIA settings matched. The Mac link was explicitly reconnected after the flash to establish the same baseline as v0.8.4. Three wired VIA round trips between Mac Host 1 and Windows Host 3 passed on each build. Median time to Connecting was 1.00 s toward Windows and 1.12 s toward Mac on v0.8.4, and 1.04 s and 1.09 s on v0.8.5. The live timings are consistent with the fallback. The VIA test did not capture the UART reply text. With USB unplugged, the owner confirmed first-key and Shift input without repeats after switching with Fn+C and returning with Fn+Z.
+
+## Slot handoff with disconnect acknowledgement v0.8.6
+
+A UART capture on v0.8.5 showed `+EVENT:0008` 13 ms after each slot command, followed by `OK` at 36 ms for Fn+C and 37 ms for Fn+Z. Both commands took the 650 ms fallback. v0.8.6 accepts that ordered reply on the first attempt for the current connect request while the radio is idle. A bare `OK`, an out-of-order reply, pairing, or a superseded request still uses the fallback. The slot retry and reconnect backoff are unchanged.
+
+Both builds and the offline slot checks passed. The application readback and VIA settings matched. In three wired VIA round trips, median time to Connecting fell from 1.04 s to 0.47 s toward Windows Host 3 and from 1.09 s to 0.49 s toward Mac Host 1. Median time to the connected state fell from 2.80 s to 2.05 s toward Windows and from 2.68 s to 1.96 s toward Mac. These are VIA and host observations sampled with USB attached.
+
+With USB unplugged, the owner confirmed that the first letter and Shift+C registered without repeats after Fn+C to Windows and Fn+Z back to Mac.
+
+## Lighting during Bluetooth host switches v0.8.7
+
+An explicit Bluetooth slot change keeps the enabled base RGB awake until the handoff ends. The selected host key blinks independently. The Mac and Windows profile breaths continue to overlay the RGB effect. Both builds, the lighting regression checks, the firmware readback, and the VIA settings comparison passed. With USB unplugged, the owner confirmed continuous base RGB and visible cyan and violet breaths.
+
+## Profile feedback during a Bluetooth handoff v0.8.8
+
+A manual Mac or Windows selection between Bluetooth links now updates the profile used for the next automatic breath comparison. A manual Windows selection while Host 1 was reconnecting previously played cyan but could leave the comparison on Mac, suppressing the violet breath when Host 1 restored its saved layout. The regression test reproduces this sequence and checks that v0.8.8 shows both cues. Both builds passed, and the installed image and VIA settings matched their expected readbacks.
+
+With USB unplugged, the owner confirmed cyan after pressing Fn+W during the Fn+Z handoff, violet when Host 1 connected, and working typing on the Mac.
+
+## Bluetooth indicator breathing v0.8.9
+
+Connecting and pairing breathe from black to full blue at different speeds. While any Bluetooth cue is active, it owns the selected Z, X, or C LED, including the black part of a breath. Base RGB and profile tint return to that key when the cue clears. The steady status colors retain their existing timing. Both builds and offline lighting tests passed, including hue isolation with a red base, full peaks with RGB off, and overlap with a profile tint. Firmware readback and VIA settings matched.
+
+With USB unplugged and the red base active, the owner confirmed that C and Z breathed from black to blue while connecting and returned to red after the cue cleared.
+
+## Connected indicator fade v0.9.0
+
+When the steady green Bluetooth confirmation ends, its key eases to black over 320 ms. The live RGB effect then eases back in on that key over 220 ms. A new Bluetooth cue takes over immediately. Offline checks covered a changing RGB effect, RGB disabled, and an interrupted fade. Both firmware builds passed, and the flash readback and VIA settings matched.
+
+The owner confirmed the green-to-black-to-red transition with USB unplugged on v0.9.0. v0.9.1 also eases into green over 220 ms from the last displayed frame of the connecting or pairing pulse. Offline checks covered connections during both a partially lit frame and a black frame. Both builds, the firmware readback, and the VIA settings comparison passed.
+
+The owner confirmed the complete blue-to-green-to-black-to-red sequence on C and Z with v0.9.1. In v0.9.2, the Q and W layout markers still appear immediately. Each marker now uses the same 320 ms fade to black and 220 ms return to the current lighting when Fn is released or the active layout changes. The outgoing marker can finish fading while the other marker is already lit. Both builds, the offline lighting checks, the firmware readback, and the VIA settings comparison passed.
+
+The owner confirmed that both Q and W lit immediately and faded smoothly on release on v0.9.2.
+
+
 ## Automatic VIA discovery
 
 The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.

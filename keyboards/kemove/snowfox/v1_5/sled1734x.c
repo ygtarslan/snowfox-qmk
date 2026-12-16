@@ -56,6 +56,7 @@ static uint16_t usb_sweep_elapsed;
 static struct {
     uint8_t chip;
     uint8_t channel;
+    uint8_t background;
     rgb_t color;
 } indicator[SNOWFOX_INDICATOR_COUNT];
 static bool powered;
@@ -159,6 +160,10 @@ void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t
     tint_opacity = opacity;
 }
 
+void snowfox_lighting_set_indicator_background(snowfox_indicator_t slot, uint8_t level) {
+    indicator[slot].background = level;
+}
+
 enum {
     SWEEP_ROW_Y = 16, // Tab through Backslash.
     SWEEP_LEFT_EDGE = 4,
@@ -240,9 +245,15 @@ static void lighting_flush(void) {
         if (usb_sweep_active) {
             usb_sweep_pixels(chip, sweep_red, sweep_mask);
         }
+        uint8_t restoring[SNOWFOX_INDICATOR_COUNT];
+        uint8_t restore_count = 0;
         rgb_t saved[SNOWFOX_INDICATOR_COUNT];
         for (uint8_t slot = 0; slot < SNOWFOX_INDICATOR_COUNT; ++slot) {
             if (indicator[slot].chip != chip) {
+                continue;
+            }
+            if (indicator[slot].background) {
+                restoring[restore_count++] = slot;
                 continue;
             }
             uint8_t *key = &pixel[chip][indicator[slot].channel];
@@ -254,7 +265,8 @@ static void lighting_flush(void) {
             for (uint8_t channel = indicator[slot].channel, component = 0; component < 3; ++component, channel += 12) {
                 untinted[channel / 8] |= 1u << (channel % 8);
             }
-            if (color.r || color.g || color.b) {
+            if (slot == SNOWFOX_INDICATOR_RADIO || slot == SNOWFOX_INDICATOR_PROFILE_MAC ||
+                slot == SNOWFOX_INDICATOR_PROFILE_WINDOWS || color.r || color.g || color.b) {
                 units = MAX_CURRENT;
             }
         }
@@ -268,15 +280,25 @@ static void lighting_flush(void) {
         for (uint8_t channel = 0; channel < CHANNELS_PER_CHIP; ++channel) {
             uint8_t value = pixel[chip][channel];
             const uint8_t bit = 1u << (channel % 8);
-            if (tint_opacity && (enabled_channels[chip][channel / 8] & ~untinted[channel / 8] & bit)) {
+            // Dedicated indicators take precedence over both animated overlays.
+            const bool is_indicator = untinted[channel / 8] & bit;
+            if (!is_indicator && tint_opacity && (enabled_channels[chip][channel / 8] & bit)) {
                 const uint8_t hue = tint_color[(channel / 12) % 3];
                 value = (value * base_weight + hue * tint_opacity + 127) / UINT8_MAX;
             }
-            if (usb_sweep_active) {
+            if (!is_indicator && usb_sweep_active) {
                 const uint8_t key = (channel / 36) * 12 + channel % 12;
                 if (sweep_mask[key / 8] & (1u << (key % 8))) {
                     const uint8_t cue_red = channel % 36 < 12 ? sweep_red[key] : 0;
                     value = MIN(UINT8_MAX, (value * sweep_background + 127) / UINT8_MAX + cue_red);
+                }
+            }
+            for (uint8_t i = 0; i < restore_count; ++i) {
+                const uint8_t slot = restoring[i];
+                const uint8_t key = indicator[slot].channel;
+                if (channel == key || channel == key + 12 || channel == key + 24) {
+                    value = (value * indicator[slot].background + 127) / UINT8_MAX;
+                    break;
                 }
             }
             const uint8_t duty = MIN(255u, (unsigned)value * MAX_CURRENT / units);
@@ -293,7 +315,7 @@ static void lighting_flush(void) {
             write_page(chip, FRAME_PAGE, FRAME_PWM + first, &sent[chip][first], end - first);
         }
         for (int slot = SNOWFOX_INDICATOR_COUNT - 1; slot >= 0; --slot) {
-            if (indicator[slot].chip == chip) {
+            if (indicator[slot].chip == chip && !indicator[slot].background) {
                 uint8_t *key = &pixel[chip][indicator[slot].channel];
                 key[0] = saved[slot].r;
                 key[12] = saved[slot].g;

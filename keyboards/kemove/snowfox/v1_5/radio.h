@@ -6,7 +6,6 @@
 
 typedef enum {
     RADIO_LIGHT_OFF,
-    RADIO_LIGHT_DARK,
     RADIO_LIGHT_SELECTED,
     RADIO_LIGHT_CONNECTING,
     RADIO_LIGHT_PAIRING,
@@ -26,3 +25,4 @@ snowfox_radio_light_t snowfox_radio_light(bool show_selected);
 const char *snowfox_radio_status(void);
 void snowfox_radio_keypress(void);
 bool snowfox_radio_usb_suspended(void);
+bool snowfox_radio_switching_host(void);

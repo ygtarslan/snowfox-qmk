@@ -33,6 +33,7 @@ enum {
 enum phase { RADIO_STARTUP, RADIO_SWITCH_RATE, RADIO_READY };
 enum link_state { LINK_IDLE, LINK_CONNECTING, LINK_START_PAIR, LINK_PAIRING, LINK_CONNECTED, LINK_DISCONNECTING };
 enum radio_action { RADIO_NO_ACTION, RADIO_CONNECT, RADIO_PAIR, RADIO_DISCONNECT };
+enum slot_reply { SLOT_REPLY_OTHER, SLOT_REPLY_EXPECT_DISCONNECT, SLOT_REPLY_EXPECT_OK, SLOT_REPLY_DISCONNECT_OK };
 enum report_kind { KEYBOARD, CONSUMER, SYSTEM, REPORT_KINDS };
 
 typedef struct {
@@ -45,6 +46,7 @@ static const SerialConfig report_uart = {.speed = 115200};
 static enum phase phase;
 static enum link_state link;
 static enum radio_action action;
+static enum slot_reply slot_reply;
 static uint32_t phase_since;
 static uint32_t link_since;
 static uint32_t retry_since;
@@ -55,6 +57,7 @@ static uint8_t addressing_slot;
 static uint8_t host_leds;
 static uint8_t held_slot;
 static bool slot_acknowledged;
+static bool slot_confirmed;
 static bool slot_retried;
 static bool disconnect_acknowledged;
 static bool disconnect_needs_event;
@@ -62,6 +65,7 @@ static bool disconnect_retried;
 static bool user_paused;
 static bool handoff_failed;
 static bool restore_selection;
+static bool manual_host_switch;
 static uint32_t slot_since;
 static uint32_t feedback_since;
 static uint16_t slot_pressed_at;
@@ -203,6 +207,9 @@ static void change_link(enum link_state next) {
     enum link_state previous = link;
     link = next;
     link_since = timer_read32();
+    if (action != RADIO_CONNECT && !addressing_slot && (next == LINK_CONNECTED || next == LINK_IDLE)) {
+        manual_host_switch = false;
+    }
     if (next == LINK_CONNECTED || previous == LINK_CONNECTED) {
         host_leds = 0;
         reset_reports();
@@ -242,7 +249,14 @@ static int hex_field(const char *text) {
 }
 
 static void radio_line(const char *line) {
-    if (!strcmp(line, "OK")) {
+    const bool ok = !strcmp(line, "OK");
+    if (slot_reply == SLOT_REPLY_EXPECT_DISCONNECT) {
+        slot_reply = !strncmp(line, "+EVENT:", 7) && hex_field(line + 7) == 0x08 ? SLOT_REPLY_EXPECT_OK : SLOT_REPLY_OTHER;
+    } else if (slot_reply != SLOT_REPLY_OTHER) {
+        slot_reply = slot_reply == SLOT_REPLY_EXPECT_OK && ok ? SLOT_REPLY_DISCONNECT_OK : SLOT_REPLY_OTHER;
+    }
+
+    if (ok) {
         if (addressing_slot) {
             slot_acknowledged = true;
         }
@@ -254,7 +268,8 @@ static void radio_line(const char *line) {
         if (slot >= 1 && slot <= 3 && !line[11]) {
             current_slot = slot;
             if (addressing_slot) {
-                slot_acknowledged = slot == addressing_slot;
+                slot_confirmed = slot == addressing_slot;
+                slot_acknowledged = slot_confirmed;
             }
         }
     } else if (!strncmp(line, "+LEDPAGE:", 9)) {
@@ -325,6 +340,8 @@ static void drain_radio_rx(void) {
             if (rx_size && !rx_truncated) {
                 rx[rx_size] = '\0';
                 radio_line(rx);
+            } else if (rx_truncated) {
+                slot_reply = SLOT_REPLY_OTHER;
             }
             rx_size = 0;
             rx_truncated = false;
@@ -338,6 +355,7 @@ static void drain_radio_rx(void) {
 
 static void fail_handoff(void) {
     action = RADIO_NO_ACTION;
+    manual_host_switch = false;
     handoff_failed = true;
     if (link != LINK_CONNECTED) {
         change_link(LINK_IDLE);
@@ -364,6 +382,8 @@ static bool send_slot_command(uint8_t slot) {
     }
     addressing_slot = slot;
     slot_acknowledged = false;
+    slot_confirmed = false;
+    slot_reply = SLOT_REPLY_OTHER;
     slot_since = timer_read32();
     return true;
 }
@@ -388,6 +408,9 @@ static void service_action(void) {
     if (current_slot != selected_slot) {
         if (send_slot_command(selected_slot)) {
             slot_retried = false;
+            if (action == RADIO_CONNECT && !rx_size && !rx_truncated) {
+                slot_reply = SLOT_REPLY_EXPECT_DISCONNECT;
+            }
         }
         return;
     }
@@ -403,6 +426,7 @@ static void service_action(void) {
     if (link == LINK_CONNECTED || link == LINK_CONNECTING) {
         action = RADIO_NO_ACTION;
         if (selected_link()) {
+            manual_host_switch = false;
             show_feedback(RADIO_LIGHT_CONNECTED);
         }
     } else if (SEND_COMMAND("AT+CONN\r\n")) {
@@ -433,7 +457,11 @@ static void service_link(void) {
     }
 
     if (addressing_slot) {
-        if (timer_elapsed32(slot_since) < SLOT_SETTLE_MS) {
+        // The factory radio replies with a disconnect event followed by OK on a slot change.
+        // Accept that sequence only on the first attempt for the current connect request.
+        const bool ready = slot_confirmed || (slot_reply == SLOT_REPLY_DISCONNECT_OK && link == LINK_IDLE);
+        const bool settle_early = ready && action == RADIO_CONNECT && addressing_slot == selected_slot;
+        if (!settle_early && timer_elapsed32(slot_since) < SLOT_SETTLE_MS) {
             return;
         }
         if (!slot_acknowledged) {
@@ -448,6 +476,7 @@ static void service_link(void) {
         }
         current_slot = addressing_slot;
         addressing_slot = 0;
+        slot_reply = SLOT_REPLY_OTHER;
     }
 
     if (restore_selection && wireless_allowed()) {
@@ -605,6 +634,8 @@ void snowfox_radio_select(uint8_t slot, bool pair) {
         return;
     }
     reset_reports();
+    slot_reply = SLOT_REPLY_OTHER;
+    manual_host_switch = !pair && (slot != current_slot || addressing_slot);
     selected_slot = slot;
     user_paused = false;
     restore_selection = false;
@@ -618,6 +649,8 @@ void snowfox_radio_connect(void) {
 
 void snowfox_radio_disconnect(void) {
     reset_reports();
+    slot_reply = SLOT_REPLY_OTHER;
+    manual_host_switch = false;
     held_slot = 0;
     user_paused = true;
     restore_selection = false;
@@ -685,10 +718,10 @@ const char *snowfox_radio_status(void) {
 snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
     if (phase == RADIO_READY && !handoff_failed) {
         if (link == LINK_PAIRING && !user_paused && action == RADIO_NO_ACTION) {
-            return timer_read() & 128u ? RADIO_LIGHT_DARK : RADIO_LIGHT_PAIRING;
+            return RADIO_LIGHT_PAIRING;
         }
         if (action != RADIO_NO_ACTION || addressing_slot || link == LINK_CONNECTING || link == LINK_START_PAIR || link == LINK_DISCONNECTING) {
-            return timer_read() & 256u ? RADIO_LIGHT_DARK : RADIO_LIGHT_CONNECTING;
+            return RADIO_LIGHT_CONNECTING;
         }
     }
     if (timer_elapsed32(feedback_since) < FEEDBACK_MS && feedback != RADIO_LIGHT_OFF) {
@@ -719,4 +752,8 @@ void snowfox_radio_keypress(void) {
 bool snowfox_radio_usb_suspended(void) {
     return snowfox_usb_power_present() && USB_DRIVER.state == USB_SUSPENDED &&
            connection_get_host_raw() != CONNECTION_HOST_BLUETOOTH && !bluetooth_is_connected();
+}
+
+bool snowfox_radio_switching_host(void) {
+    return manual_host_switch && wireless_allowed();
 }

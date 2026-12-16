@@ -26,7 +26,9 @@ layer_state_t default_layer_state_set_kb(layer_state_t state) {
     state = default_layer_state_set_user(state);
     if (lighting_ready && !applying_host_profile && state != default_layer_state &&
         (state == ((layer_state_t)1 << SNOWFOX_MAC) || state == ((layer_state_t)1 << SNOWFOX_WINDOWS))) {
-        if (is_bluetooth_host(active_host)) {
+        // A manual selection can play its breath between Bluetooth connections.
+        // Compare the next automatic change with that cue even while no slot is active.
+        if (is_bluetooth_host(active_host) || (active_host == NO_PROFILE_HOST && !snowfox_usb_host_traffic())) {
             last_bluetooth_profile = state;
             bluetooth_profile_pending = false;
         }

@@ -9,7 +9,8 @@ typedef enum {
     SNOWFOX_INDICATOR_CAPS,
     SNOWFOX_INDICATOR_RADIO,
     SNOWFOX_INDICATOR_F_ROW,
-    SNOWFOX_INDICATOR_PROFILE,
+    SNOWFOX_INDICATOR_PROFILE_MAC,
+    SNOWFOX_INDICATOR_PROFILE_WINDOWS,
     SNOWFOX_INDICATOR_BATTERY,
     SNOWFOX_INDICATOR_COUNT = SNOWFOX_INDICATOR_BATTERY + SNOWFOX_BATTERY_SEGMENTS,
 } snowfox_indicator_t;
@@ -18,6 +19,7 @@ void snowfox_lighting_idle(void);
 void snowfox_lighting_suspend(void);
 uint32_t snowfox_lighting_load(void);
 void snowfox_lighting_set_indicator(snowfox_indicator_t slot, uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
+void snowfox_lighting_set_indicator_background(snowfox_indicator_t slot, uint8_t level);
 void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t opacity);
 bool snowfox_lighting_set_usb_sweep(bool wired, uint16_t elapsed);
 
