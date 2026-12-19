@@ -733,7 +733,7 @@ snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
     if (handoff_failed) {
         return RADIO_LIGHT_FAILED;
     }
-    return selected_link() ? RADIO_LIGHT_CONNECTED : user_paused ? RADIO_LIGHT_DISCONNECTED : RADIO_LIGHT_SELECTED;
+    return selected_link() ? RADIO_LIGHT_CONNECTED : RADIO_LIGHT_DISCONNECTED;
 }
 
 void snowfox_radio_keypress(void) {

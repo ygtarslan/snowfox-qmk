@@ -5,6 +5,7 @@
 #include "usb_util.h"
 #ifdef RGB_MATRIX_ENABLE
 #    include "sled1734x.h"
+#    include "battery_warning.h"
 #endif
 
 enum {
@@ -64,6 +65,13 @@ static uint8_t gauge_level;
 static bool gauge_held;
 static bool gauge_requires_fn;
 static bool gauge_wired;
+#ifdef RGB_MATRIX_ENABLE
+static snowfox_battery_warning_t warning;
+
+int16_t snowfox_battery_warning(bool allowed) {
+    return snowfox_battery_warning_frame(&warning, timer_read32(), allowed && !gauge_wired && !gauge_held && !usb_connected_state());
+}
+#endif
 
 typedef struct {
     uint16_t sum;
@@ -188,6 +196,9 @@ void snowfox_battery_task(void) {
     const bool wired = usb_connected_state();
     if (gauge_sampling == GAUGE_UNINITIALIZED || wired != gauge_wired) {
         wired_plateau = (wired_plateau_t){0};
+#ifdef RGB_MATRIX_ENABLE
+        snowfox_battery_warning_reset(&warning);
+#endif
         gauge_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_wired = wired;
@@ -229,10 +240,18 @@ void snowfox_battery_task(void) {
         if (wired) {
             update_wired_plateau(median, gauge_cached_level);
         }
+#ifdef RGB_MATRIX_ENABLE
+        else {
+            snowfox_battery_warning_observe(&warning, gauge_cached_level);
+        }
+#endif
         gauge_sampling = GAUGE_REFRESH_WAIT;
     } else if (++gauge_attempts == BATTERY_MAX_BATCHES) {
         wired_plateau = (wired_plateau_t){0};
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
+#ifdef RGB_MATRIX_ENABLE
+        snowfox_battery_warning_observe(&warning, SNOWFOX_BATTERY_HIDDEN);
+#endif
         gauge_sampling = GAUGE_REFRESH_WAIT;
     }
 }

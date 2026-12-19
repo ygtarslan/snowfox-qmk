@@ -98,6 +98,59 @@ static uint8_t indicator_release_level(uint16_t elapsed, uint8_t *background) {
     return 0;
 }
 
+static bool show_lock(snowfox_indicator_t slot, uint8_t led, bool enabled, bool sleeping) {
+    enum { FRAME_MS = 16, PULSE_HALF_MS = 2000, PULSE_MIN = 20, PULSE_MAX = 160 };
+    static struct lock_cue {
+        uint32_t started;
+        uint16_t last_frame;
+        uint8_t level, from_level;
+        bool enabled, visible;
+    } caps, f_row;
+    const bool pulse = slot == SNOWFOX_INDICATOR_F_ROW;
+    struct lock_cue *cue = pulse ? &f_row : &caps;
+    if (sleeping) {
+        cue->enabled = cue->visible = false;
+        cue->level = 0;
+        snowfox_lighting_set_indicator(slot, NO_LED, 0, 0, 0);
+        return false;
+    }
+
+    if (cue->enabled != enabled) {
+        cue->enabled = enabled;
+        cue->visible = true;
+        cue->from_level = cue->level;
+        cue->started = timer_read32();
+        cue->last_frame = timer_read() - FRAME_MS;
+    }
+    if (!cue->visible || (enabled && !pulse && cue->level == UINT8_MAX) || timer_elapsed(cue->last_frame) < FRAME_MS) {
+        return cue->visible;
+    }
+    cue->last_frame = timer_read();
+    const uint32_t elapsed = timer_elapsed32(cue->started);
+    uint8_t background = 0;
+    if (!enabled) {
+        if (elapsed >= RELEASE_MS) {
+            cue->visible = false;
+            cue->level = 0;
+            snowfox_lighting_set_indicator(slot, NO_LED, 0, 0, 0);
+            return false;
+        }
+        cue->level = interpolate(0, cue->from_level, indicator_release_level(elapsed, &background));
+    } else if (elapsed < INDICATOR_FADE_MS) {
+        const uint8_t progress = snowfox_lighting_ease(elapsed * UINT8_MAX / INDICATOR_FADE_MS);
+        cue->level = interpolate(cue->from_level, pulse ? PULSE_MIN : UINT8_MAX, progress);
+    } else if (pulse) {
+        const uint16_t phase = (elapsed - INDICATOR_FADE_MS) % (2 * PULSE_HALF_MS);
+        const uint16_t rise = phase <= PULSE_HALF_MS ? phase : 2 * PULSE_HALF_MS - phase;
+        cue->level = interpolate(PULSE_MIN, PULSE_MAX, snowfox_lighting_ease((uint32_t)rise * UINT8_MAX / PULSE_HALF_MS));
+    } else {
+        cue->level = UINT8_MAX;
+    }
+    snowfox_lighting_set_indicator_background(slot, background);
+    snowfox_lighting_set_indicator(slot, led, cue->level, pulse ? interpolate(0, 85, cue->level) : 0, 0);
+    return true;
+}
+
 static bool show_profile_marker(uint8_t profile, bool visible, bool sleeping) {
     enum { FRAME_MS = 12 };
     static struct {
@@ -136,11 +189,13 @@ static bool show_profile_marker(uint8_t profile, bool visible, bool sleeping) {
     return true;
 }
 
-static bool show_profile(bool sleeping, bool other_cue_visible) {
+static bool show_profile(bool usb_sleep, bool other_cue_visible) {
     const uint8_t profile = get_highest_layer(default_layer_state);
-    const bool fn = !sleeping && layer_state_is(SNOWFOX_FN);
-    const bool mac_visible = show_profile_marker(SNOWFOX_MAC, fn && profile == SNOWFOX_MAC, sleeping);
-    const bool win_visible = show_profile_marker(SNOWFOX_WINDOWS, fn && profile == SNOWFOX_WINDOWS, sleeping);
+    // VBUS can stay asserted after unplugging. Leave the Fn markers and their
+    // release fades available even if the USB sleep check blanks the backlight.
+    const bool fn = !suspended && layer_state_is(SNOWFOX_FN);
+    const bool mac_visible = show_profile_marker(SNOWFOX_MAC, fn && profile == SNOWFOX_MAC, suspended);
+    const bool win_visible = show_profile_marker(SNOWFOX_WINDOWS, fn && profile == SNOWFOX_WINDOWS, suspended);
 
     if (profile_breathing) {
         enum {
@@ -153,7 +208,7 @@ static bool show_profile(bool sleeping, bool other_cue_visible) {
         };
         static uint16_t last_frame;
         const uint32_t elapsed = timer_elapsed32(profile_started);
-        if (sleeping || other_cue_visible || elapsed >= BREATH_MS) {
+        if (suspended || usb_sleep || other_cue_visible || elapsed >= BREATH_MS) {
             snowfox_profile_lighting_cancel();
         } else if (timer_elapsed(last_frame) >= FRAME_MS) {
             last_frame = timer_read();
@@ -203,41 +258,47 @@ static bool show_radio(snowfox_radio_light_t signal) {
     static snowfox_radio_light_t previous_signal;
     static uint8_t previous_slot;
     static bool rising_connected;
-    static bool fading_connected;
-    static rgb_t displayed_color, connected_from;
+    static bool releasing;
+    static rgb_t displayed_color, transition_from;
     static uint32_t started;
     static uint16_t last_frame;
     const uint8_t slot = snowfox_radio_slot();
     if (signal != previous_signal || slot != previous_slot) {
         rising_connected = signal == RADIO_LIGHT_CONNECTED && slot == previous_slot &&
                            (previous_signal == RADIO_LIGHT_CONNECTING || previous_signal == RADIO_LIGHT_PAIRING);
-        connected_from = displayed_color;
-        fading_connected = signal == RADIO_LIGHT_OFF && previous_signal == RADIO_LIGHT_CONNECTED && slot == previous_slot;
+        transition_from = displayed_color;
+        releasing = signal == RADIO_LIGHT_OFF && slot == previous_slot &&
+                    (previous_signal == RADIO_LIGHT_CONNECTED || previous_signal == RADIO_LIGHT_DISCONNECTED);
         previous_signal = signal;
         previous_slot = slot;
         started = timer_read32();
         last_frame = timer_read() - FRAME_MS;
     }
     const uint32_t elapsed = timer_elapsed32(started);
-    if (signal == RADIO_LIGHT_OFF && (!fading_connected || elapsed >= RELEASE_MS)) {
-        fading_connected = false;
+    if (signal == RADIO_LIGHT_OFF && (!releasing || elapsed >= RELEASE_MS)) {
+        releasing = false;
         snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_RADIO, NO_LED, 0, 0, 0);
         return false;
     }
     static const uint8_t slot_columns[] = {2, 3, 4}; // Physical Z, X and C.
     static const rgb_t colors[] = {
-        [RADIO_LIGHT_SELECTED] = {0, 170, 255},
         [RADIO_LIGHT_CONNECTING] = {0, 63, 255},
         [RADIO_LIGHT_PAIRING] = {0, 127, 255},
         [RADIO_LIGHT_CONNECTED] = {0, 255, 51},
         [RADIO_LIGHT_DISCONNECTED] = {255, 85, 0},
         [RADIO_LIGHT_FAILED] = {255, 0, 0},
     };
+    static const uint16_t breath_fades[] = {
+        [RADIO_LIGHT_CONNECTING] = 320,
+        [RADIO_LIGHT_PAIRING] = 180,
+        [RADIO_LIGHT_FAILED] = 0,
+    };
     const uint8_t led = g_led_config.matrix_co[3][slot_columns[slot - 1]];
-    rgb_t color = colors[fading_connected ? RADIO_LIGHT_CONNECTED : signal];
+    const uint16_t breath_fade = breath_fades[signal];
+    rgb_t color = releasing ? transition_from : colors[signal];
     uint8_t level = UINT8_MAX;
     uint8_t background = 0;
-    if (rising_connected || fading_connected || signal == RADIO_LIGHT_CONNECTING || signal == RADIO_LIGHT_PAIRING) {
+    if (rising_connected || releasing || breath_fade) {
         if (timer_elapsed(last_frame) < FRAME_MS) {
             return true;
         }
@@ -245,14 +306,13 @@ static bool show_radio(snowfox_radio_light_t signal) {
         if (rising_connected) {
             rising_connected = elapsed < GREEN_RISE_MS;
             const uint8_t progress = snowfox_lighting_ease(MIN(elapsed, GREEN_RISE_MS) * UINT8_MAX / GREEN_RISE_MS);
-            color = (rgb_t){interpolate(connected_from.r, color.r, progress),
-                            interpolate(connected_from.g, color.g, progress),
-                            interpolate(connected_from.b, color.b, progress)};
-        } else if (fading_connected) {
+            color = (rgb_t){interpolate(transition_from.r, color.r, progress),
+                            interpolate(transition_from.g, color.g, progress),
+                            interpolate(transition_from.b, color.b, progress)};
+        } else if (releasing) {
             level = indicator_release_level(elapsed, &background);
         } else {
-            const uint16_t fade_ms = signal == RADIO_LIGHT_CONNECTING ? 320 : 180;
-            level = radio_breath_level(elapsed, fade_ms);
+            level = radio_breath_level(elapsed, breath_fade);
         }
     }
     snowfox_lighting_set_indicator_background(SNOWFOX_INDICATOR_RADIO, background);
@@ -378,14 +438,23 @@ void snowfox_lighting_task(void) {
     }
 #endif
 
-    const bool caps_visible = !usb_sleep && host_keyboard_led_state().caps_lock;
-    snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_CAPS, caps_visible ? g_led_config.matrix_co[2][0] : NO_LED, 255, 0, 0);
-    const bool f_row_visible = !usb_sleep && layer_state_is(SNOWFOX_F_ROW);
-    snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_F_ROW, f_row_visible ? g_led_config.matrix_co[6][7] : NO_LED, 255, 85, 0);
+    const bool caps_visible = show_lock(SNOWFOX_INDICATOR_CAPS, g_led_config.matrix_co[2][0],
+                                       host_keyboard_led_state().caps_lock, suspended || usb_sleep);
+    const bool f_row_visible = show_lock(SNOWFOX_INDICATOR_F_ROW, g_led_config.matrix_co[6][7],
+                                        layer_state_is(SNOWFOX_F_ROW), suspended || usb_sleep);
     const bool battery_visible = show_battery();
     const bool sweep_frame = update_usb_plug_sweep(suspended || usb_sleep);
-    const bool profile_visible = show_profile(suspended || usb_sleep, battery_visible || usb_sweep_playing);
+    const bool profile_visible = show_profile(usb_sleep, battery_visible || usb_sweep_playing);
     const bool rgb_sleep = usb_sleep || (!switching_host && battery_backlight_idle());
+    // Recent physical activity only; do not wake the LEDs just to warn an
+    // unattended keyboard. The gauge and existing connection cues have priority.
+    const int16_t warning = snowfox_battery_warning(!suspended && !rgb_sleep && !switching_host &&
+        !radio_visible && !battery_visible && !profile_visible && !usb_sweep_playing &&
+        !layer_state_is(SNOWFOX_FN) && last_matrix_activity_elapsed() < 10000);
+    const bool warning_visible = warning >= 0;
+    const uint8_t warning_red = warning_visible ? snowfox_lighting_ease((uint8_t)warning) / 2 : 0;
+    snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_LOW_BATTERY,
+        warning_visible ? g_led_config.matrix_co[0][1] : NO_LED, warning_red, 0, 0);
     if (!suspended && rgb_sleep != rgb_matrix_get_suspend_state()) {
         rgb_matrix_set_suspend_state(rgb_sleep);
     }
@@ -396,7 +465,7 @@ void snowfox_lighting_task(void) {
     }
     if (rgb_sleep || !rgb_matrix_is_enabled()) {
         if (sweep_frame || timer_elapsed(last_indicator) >= 16) {
-            const bool showing = radio_visible || caps_visible || f_row_visible || battery_visible || profile_visible;
+            const bool showing = radio_visible || caps_visible || f_row_visible || battery_visible || profile_visible || warning_visible;
             last_indicator = timer_read();
             if (sweep_frame || showing || drew_indicator) {
                 rgb_matrix_set_color_all(0, 0, 0);

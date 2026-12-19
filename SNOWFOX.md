@@ -410,6 +410,54 @@ The owner confirmed the complete blue-to-green-to-black-to-red sequence on C and
 The owner confirmed that both Q and W lit immediately and faded smoothly on release on v0.9.2.
 
 
+## Advisory low-battery warning v0.9.3
+
+Two consecutive valid low gauge estimates qualify the warning. At two bars, physical `1` breathes red once; at one bar it breathes twice, with a short dark interval. The peak is half the indicator's full red intensity. The respective repeat intervals are five and two minutes, with immediate escalation from two bars to one after qualification. Failed ADC estimates are unknown, not empty, and cancel a warning without resetting the repeat interval.
+
+The warning is non-blocking and uses the existing indicator compositor, including when RGB is disabled. It starts only within ten seconds of physical matrix activity and is interrupted or deferred for Fn, the manual battery gauge, OS-profile and Bluetooth cues, USB plug-in animation, or suspend. It does not consume any keyboard reports, alter RGB preferences, write EEPROM or touch radio, charger or protection logic. It follows the existing USB-data-based gauge state; the cutoff experiment did not establish reliable independent VBUS detection on this board, so charging-only connections may still show the advisory. A one-bar estimate does not establish a safe electrical cutoff voltage or exact remaining runtime.
+
+Both default and VIA firmware builds and image checks passed. The VIA image is 51,892 bytes, with 544 bytes outside static allocations and reserved stacks (404 bytes of flash and 16 bytes of static RAM more than v0.9.2). The native host-side warning test checks qualification, the two patterns, unknown readings, interrupted warnings, escalation, rate limiting, reset and timer rollover:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -Ikeyboards/kemove/snowfox/v1_5 \
+    tools/snowfox/test_battery_warning.c -o /tmp/snowfox-test-battery-warning
+/tmp/snowfox-test-battery-warning
+```
+
+The installed v0.9.3 image matched the full 57,344-byte application readback. The keyboard rebooted over USB, and the VIA keymaps, macros, layout options, RGB and board settings matched the pre-flash backup. After USB was unplugged, macOS registered the Bluetooth keyboard as `Kemove61M`. The verified v0.9.2 application and its full flash readback remain available for rollback.
+
+With USB unplugged, the owner confirmed that Fn+Right Shift showed the battery gauge, Bluetooth typing worked, and the red low-battery warning appeared on the `1` key. The return to the live effect with RGB on and to darkness with RGB off still needs a visual check.
+
+## Bluetooth indicator polish v0.9.4
+
+Z, X and C breathe blue while connecting. When the selected host is idle and disconnected, holding Fn shows an orange breath instead of the previous steady blue marker. The brief manual-disconnect cue uses the same orange breath. When an orange cue clears, it fades from its current brightness to black and blends back into the live lighting. Green confirmation, red failure feedback and reconnect timing retain their existing behavior.
+
+Both firmware builds passed image verification. A host-side check exercised the connecting and disconnected states, blue and orange breath phases, orange release, and the red failure state. The installed v0.9.4 image matched the full application readback, the keyboard rebooted over USB, and VIA settings matched the pre-flash backup. With an offline host, the owner confirmed blue breathing during connection, orange breathing while holding Fn, and the orange fade on release.
+
+## Steady disconnected indicator v0.9.5
+
+The disconnected cue stays solid orange while active, including when holding Fn on an idle, offline slot. When the cue clears, it fades to black and blends back into the live lighting. Blue continues to breathe during connection and pairing.
+
+Both firmware images passed verification. The host-side check confirmed steady orange, its release fade and continued blue breathing. The installed v0.9.5 image matched the full flash readback, and all VIA settings matched the backup.
+
+## Held Fn profile markers v0.9.6
+
+The active Q or W marker stays lit while Fn is held, even when the USB sleep check blanks the background with the cable unplugged and all Bluetooth hosts offline. Releasing Fn fades the marker to black and returns to the available background lighting. The full-keyboard profile cue still follows the USB sleep check.
+
+Both firmware images passed verification. A host-side check exercised both markers through simulated USB sleep, a three-minute hold, their release fades and firmware suspend. The installed v0.9.6 image matched the full application readback, and the keyboard rebooted over USB. The owner confirmed that the active marker stayed lit while holding Fn and faded on release with USB unplugged and all hosts offline.
+
+## Lock indicator transitions v0.9.7
+
+The Caps Lock indicator eases in over 320 ms and stays at full red while active. The right Fn key eases into a four-second amber pulse for F-row lock, ranging from about 35% to 56% of full indicator intensity. Each lock fades out from its current brightness when disabled, then blends back into the available background.
+
+Both firmware images passed verification. A host-side check covered the lock transitions, the Fn pulse range, rapid toggling and sleep. The installed v0.9.7 image matched the full application readback, and the keyboard rebooted over USB. The owner confirmed the Caps Lock fades and found the Fn Lock pulse too subtle to see clearly.
+
+## More visible Fn Lock pulse v0.9.8
+
+The four-second amber pulse now ranges from about 8% to 63% of full indicator output. The low point keeps a small amber glow, with a deeper dip between peaks.
+
+Both firmware images passed verification, and the host-side check confirmed the pulse endpoints and timing. The installed v0.9.8 image matched the full application readback, and the keyboard rebooted over USB. The owner confirmed that the amber pulse was clearly visible and still felt gentle.
+
 ## Automatic VIA discovery
 
 The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.

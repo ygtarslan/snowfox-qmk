@@ -13,3 +13,7 @@ void snowfox_battery_hold(bool held, bool requires_fn);
 uint8_t snowfox_battery_level(void);
 bool snowfox_battery_gliding(void);
 void snowfox_battery_task(void);
+
+#ifdef RGB_MATRIX_ENABLE
+int16_t snowfox_battery_warning(bool allowed);
+#endif
