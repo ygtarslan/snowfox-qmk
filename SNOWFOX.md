@@ -462,6 +462,12 @@ Both firmware images passed verification, and the host-side check confirmed the 
 
 **PASS.** The owner confirmed that pressing a key on the Kemove Snowfox woke the sleeping host and described the result as “perfect.”
 
+## Firmware state verification on 2026-12-20
+
+Both v0.9.8 images rebuilt byte for byte from the committed sources in an isolated output directory, reproducing the archived hashes `539556…` (VIA) and `bc9891…` (default). The image checks and the low-battery warning host test passed. The VIA build measures 52,200 bytes, leaving 5,144 bytes of application flash and 520 bytes of RAM outside static allocations and the reserved stacks.
+
+The connected board enumerates over USB as Snowfox 61M by Kemove, `1EA7:9005`, with device version `0x0098` (0.9.8). A read-only Raw HID backup of the keymap, macros, layout options, RGB and board settings matched the 2026-12-19 snapshot byte for byte and was saved as `backups/snowfox-settings-independent-v0.9.8-2026-12-20.json`. The Raw HID interface opened without the earlier macOS permission denial. A full application readback, which needs bootloader entry, was not performed in this session.
+
 ## Automatic VIA discovery
 
 The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.
