@@ -458,6 +458,10 @@ The four-second amber pulse now ranges from about 8% to 63% of full indicator ou
 
 Both firmware images passed verification, and the host-side check confirmed the pulse endpoints and timing. The installed v0.9.8 image matched the full application readback, and the keyboard rebooted over USB. The owner confirmed that the amber pulse was clearly visible and still felt gentle.
 
+## Host wake-up test
+
+**PASS.** The owner confirmed that pressing a key on the Kemove Snowfox woke the sleeping host and described the result as “perfect.”
+
 ## Automatic VIA discovery
 
 The target is for the official VIA web app to load the Snowfox definition after USB authorization in a fresh browser profile. The published VIA index contains no entry for the Snowfox's USB ID `1EA7:9005`. The current definition passes VIA reader 1.14.4's V3 schema validation and matches all 61 QMK matrix positions.
