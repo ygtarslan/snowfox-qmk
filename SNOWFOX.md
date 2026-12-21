@@ -497,6 +497,16 @@ The OpenKemove loader owns `0x0000–0x1FFF`. The app takes at most 56 KiB start
 
 The independent port stores data at EEPROM addresses `0x800–0xFBF`. The earlier Milouk build used the first 2 KiB. Separate ranges give each port its own settings during a rollback. The independent port changes its VIA signature only when its persistent format changes.
 
+### Recovery from an EEPROM I/O error
+
+The Snowfox retries an EEPROM read once. If it still fails, or an EEPROM write fails, the firmware blocks subsequent EEPROM access until restart. A fault during startup requests OpenKemove DFU directly. A fault during typing stops normal input and attempts to send neutral reports before recovery. Wired recovery can proceed automatically after USB completes the release reports on the same connection. Bluetooth packet delivery cannot be confirmed by the radio. The keyboard attempts releases, disconnects, and holds the radio in reset while it waits for wired confirmation.
+
+If automatic recovery cannot verify releases, disconnect the keyboard on the affected host and check that held input has cleared. For Bluetooth, use the host's **Disconnect** action and keep the pairing. Connect a data USB cable to an awake host, release every key, then hold physical **Esc+B** for two seconds to request OpenKemove DFU. This chord is available only in the fault state and uses the physical matrix independently of the VIA map. Bootmagic and the normal factory reset can erase settings and should be avoided during fault recovery.
+
+Recovery issues no further EEPROM writes after the fault. A write that completed before the fault can still have changed bytes. The next healthy boot reads saved settings and runs the normal validation and migrations. An application rollback does not reconstruct EEPROM contents and older images retain the original failed-read behavior.
+
+A single offline check, `python3 tools/snowfox/check.py`, rebuilds both images into an isolated output directory, runs the image checks and native host tests, reports the flash/RAM budget from the linker script and map, and gates the result against the versioned baselines in [tools/snowfox/budget.json](tools/snowfox/budget.json). See [tools/snowfox/README.md](tools/snowfox/README.md) for the command, a sample result and the manual baseline procedure.
+
 ## Hardware acceptance
 
 1. Confirm Esc can enter OpenKemove DFU on a true reset with the case closed. Verify that the current application is readable before attempting the first candidate flash.
@@ -505,3 +515,188 @@ The independent port stores data at EEPROM addresses `0x800–0xFBF`. The earlie
 4. Verify Fn+B returns to USB DFU. Use a full application readback to confirm that the candidate or a restored image matches the expected flash contents.
 
 Offline checks passed for the matrix scan, EEPROM partition, VIA request lengths, linker bounds and emitted USB descriptors. The hardware run above records the checks completed on this unit.
+
+## Fn layout presets · Phase 15.1 (offline, pending review)
+
+Two selectable Fn layouts are added on the VIA target. **Classic** is the port's
+verified v0.3.5-lineage factory-style map (the `old_fn` migration reference)
+adapted to the current layer indices and keycodes. **Enhanced** is today's
+compiled Snowfox Fn layer; it is not duplicated as a table. Both remain fully
+remappable. The compiled keymap on both targets stays Enhanced, so no historical
+migration reference changes.
+
+**Upgrade safety.** Existing installations keep their saved Fn bytes. Classic is
+installed automatically only when `via_init_kb` positively identifies fresh
+storage: the VIA signature is invalid **and** every byte of the settings region
+reads `0xFF` with every IAP read succeeding (`snowfox_eeprom_settings_erased`).
+A valid signature, recoverable data, a failed read, a version bump or an
+interrupted migration never triggers a preset. Because `EECONFIG_MAGIC_NUMBER_OFF`
+is `0xFFFF` (the erased value), a completed factory reset is byte-identical to
+virgin storage; both are empty and both receive Classic. The install runs once in
+`eeconfig_init_kb` after QMK seeds the compiled defaults; a reboot retains edits
+and writes nothing.
+
+**Reset semantics (separate from upgrades).** The guarded Fn+Tab/factory reset
+(`eeconfig_disable`) erases storage, so the next boot installs Classic — a change
+from the prior reset-to-Enhanced behavior, flagged for owner acceptance. A VIA
+keymap reset (`id_dynamic_keymap_reset`) re-copies the compiled Enhanced defaults
+with a valid signature, so it does not install Classic.
+
+**Deliberate switching.** VIA **Keyboard → Fn Layout** exposes a read-only status
+(Classic/Enhanced/Custom derived from the live Fn bindings) and two explicit apply
+buttons (content IDs `0x42`/`0x43`/`0x44`, channel 0). Apply triggers only on a
+nonzero SET; GET, SAVE, a zero SET (cancel) and malformed/unsupported requests
+never write. Applying an identical map writes nothing. Apply touches only the
+dynamic Fn layer — no other layer, macro, setting, report buffer, layer state,
+pairing or reset. The group is gated on `{id_firmware_version} >= 2`
+(`VIA_FIRMWARE_VERSION` bumped 1→2; the EEPROM signature is unchanged), so older
+firmware hides it. Back up custom Fn bindings with VIA's keymap export before an
+intentional replacement; restore reproduces the original bytes.
+
+**Non-VIA target.** The static `:default` target has no persistent keymap, so
+fresh install and upgrade are indistinguishable there; it keeps Enhanced. A
+distinctly selectable `:classic` keymap provides the factory-style map as an
+explicit opt-in build. Only the VIA target can safely default to Classic and
+persist a selection.
+
+**Classic deviations / unresolved keys.** Profiles Q/W/E/R/T and Fn+`]` stay
+disabled; Fn+V/Y/N stay transparent; Fn+B keeps the verified `SNOWFOX_UPDATE`
+recovery shortcut; Fn+Space uses `SNOWFOX_F_ROW_LOCK` (amber indicator). Factory
+cells with conflicting or missing manuals (`]`, `\`, `;`/`'`, Right Shift, stock
+Fn+B, reset hold duration, A/S media order, Fn+Caps) are documented in the Phase
+15.1 handoff; no mapping was invented. Reset keeps the shared 3 s hold + release-
+with-Fn guard. The port has no Win-lock indicator, so Classic's Fn+Win (`GU_TOGG`)
+locks Win without a dedicated cue.
+
+Offline acceptance tests (`tools/snowfox/tests/test_fn_presets.py`) drive the real
+`via_board.c`/`fn_presets.c`/`profiles.c` through a fake EEPROM, lock the Enhanced
+snapshot from `keymaps/default/keymap.c` independently of the preset tables, and
+include a disposable-copy mutation that overwrites an existing map to prove the
+preservation tests fail. VIA client rendering/button payload and the Fn-held
+highlight implementation site remain unverified offline (Phase 15 backlog).
+
+## VIA menu polish and read-only version · Phase 16 (offline)
+
+The local VIA definition groups everyday settings separately from Bluetooth
+actions: **Lighting > Backlight**, **Power > Battery > Backlight idle timeout**,
+**Connections > USB > Key rollover**, **Connections > Bluetooth** (Status and
+Bluetooth slot), **Connections > Bluetooth actions** (Pair, Connect, Disconnect),
+**Connections > Mac / Windows layouts** (USB layout and Bluetooth slot 1–3
+layouts), and **Keyboard > Fn Layout**. Labels use consistent Mac, Windows,
+Bluetooth slot and time-unit wording. Remap positions, control IDs, channel 0
+values, custom keycode order, defaults and the `{id_firmware_version}` gates
+are unchanged; the Fn Layout status and both apply buttons keep the warning
+that applying a preset replaces saved Fn edits. Phase 15.1 preset acceptance
+gates remain open (independent review and owner factory-reset decision).
+
+The firmware release is read from the existing USB device descriptor
+(`keyboard.json` `usb.device_version` `0.9.8` → generated `DEVICE_VER` →
+`DeviceDescriptor.ReleaseNumber` `0x0098`). Native VIA display of a read-only
+dynamic release control is unverified offline and no new protocol was added;
+`tools/snowfox/firmware_version.py` is the documented read-only local fallback
+and cross-checks generated `info_config.h` and built ELF descriptors. The
+Phase 15 audit (`python3 tools/snowfox/via_audit.py --summary`) records the
+decoded release and local fallback availability. Hardware menu rendering,
+button payloads and both-host sideload smoke checks remain owner work.
+
+## Safe power settings · Phase 17 (offline, dimming stays compile-time only)
+
+The existing **Power > Battery > Backlight idle timeout** is unchanged. The
+Phase 11 low-charge dimming option `SNOWFOX_LOW_BATTERY_DIMMING` remains a
+default-off compile-time build flag; Phase 17 adds **no VIA control, no EEPROM
+bit and no signature/version change**. The phase rule keeps the feature
+compile-time only while any preservation or client gate is open, and three
+remain open: Phase 15.1 preset acceptance (independent review + owner
+factory-reset decision, including the unproven failed-read preservation path),
+the hosted VIA client/V3 schema verification (Phase 15 backlog), and the Phase
+11 owner hardware rechecks (nonlinear sag at max white, charger-only USB).
+
+**What dimming dims.** When enabled, only non-indicator background effect
+pixels are capped: two qualified low bars cap requested brightness at 160/255,
+one bar at 96/255, with the existing 220 ms ease. It never raises a dimmer
+user value, never enables disabled/sleeping LEDs, and leaves Caps/F-row,
+profile markers, radio cues, the gauge, the low-battery advisory, tint and USB
+sweep at full contribution. The advisory warning stays independent: dimming
+does not gate, delay or replace it. Load compensation uses the effective
+emitted duty, so dimming cannot self-release through sag rebound (release
+needs two consecutive ≥7-bar medians). No charge percentage, cutoff control or
+sleep switch is exposed (Phase 14 remains deferred).
+
+**Enabled-path recheck on the current tree.** Both targets build and pass
+image checks with `EXTRAFLAGS=-DSNOWFOX_LOW_BATTERY_DIMMING=1` (+360 B flash
+each vs the default-off tree; RAM margins 1,552/1,080 B, stacks unchanged).
+`test_battery_dimming` adds `scenario_idle_blanking_qualification_and_wake`:
+with the background idle-blanked and a static Caps cue suppressing flushes
+(Phase 13), two low medians latch the cap in RAM while the driver fade target
+stays untouched and SPI writes stay at zero; the first frame after wake is the
+full requested output easing to the cap over 220 ms (no lost or stuck-full
+frame), and firmware suspend/wake restores the capped frame immediately.
+Rebound at low charge (2→4 bars while capped, no oscillation, two-median
+release, no re-entry) remains covered by `scenario_feedback_loop_high_load`.
+Disposable-copy mutations (cap removed; blanking flush suppression defeated)
+both fail the test; the real sources pass, including ASan/UBSan.
+
+**Why no persistent toggle bit.** The keyboard word's validity check requires
+bits 9..11 to be zero (`SNOWFOX_SETTINGS_BITS` 0x01FF, signature 0x53465000).
+Allocating bit 9 would make every saved word with the toggle on fail the
+*old* firmware's check, so a rollback would enter `migrate_legacy_settings`
+and rewrite settings/Fn defaults — demonstrated from the real masks in
+`tools/snowfox/tests/test_power_settings.py`. The VIA user word's bits 11..15
+are preserved by writers but reserved by the Phase 15 audit ("do not allocate
+without bumping `VIA_EEPROM_SIGNATURE`"), and bumping that signature makes
+upstream QMK reseed the dynamic keymap/macros on upgrade. Profile-ready and
+invalid-signature writes (`via_init_kb`, `eeconfig_init_kb`, `migrate_profiles`
+final word) were re-traced: none allocates a power bit, and the known
+partial-migration idle-bit drop (Phase 15 backlog) is untouched. With no safe
+bit and the client gates open, exposure is deferred; the reversible manual
+round trip is the build flag itself (enable with `EXTRAFLAGS`, disable by
+rebuilding without it; nothing is stored, so no settings migration exists).
+
+**Compatibility and backup.** `VIA_FIRMWARE_VERSION` stays 2 and
+`VIA_EEPROM_SIGNATURE` stays 0x534601; the definition is byte-identical to
+Phase 16 (18 controls, audit PASS, 0 warnings). Old JSON/new firmware and new
+JSON/old firmware behavior is therefore exactly the Phase 15.1/16 evidence:
+old definitions remain incompatible (keycode order/IDs), and old firmware
+returns `id_unhandled` for 0x42..0x44. The settings backup surface is unchanged
+(keymap/macros/layout/RGB/board IDs 0x31, 0x36..0x39, 0x3A, 0x41); dimming adds
+no stored state to back up. `test_power_settings.py` (8 fixtures) locks the
+compile-time-only decision, the Power menu contract, the rollback hazard and
+the backup surface; healthy-upgrade/interrupted-migration/factory-reset/
+failed-read preservation continues to be exercised by `test_via_audit` and
+`test_fn_presets` against the real board sources.
+
+## v0.10.0-rc.1
+
+This source tag records the current owner build. It keeps USB device release
+`0x0098` and uses VIA firmware protocol version 2 for the Fn-layout menu.
+The LPC USB and UART changes are applied from the two
+[committed patches](tools/snowfox/) on ChibiOS-Contrib
+`5a9ad82b6ba4f649cdb800e8c2bbc9be2d3ce767`.
+
+| Image | BIN SHA-256 | Flash used / free | RAM margin |
+| --- | --- | ---: | ---: |
+| Default | `9388236855be5efb72f639108d2f583caddce78fce49ce4bc37c657dfe92e8ed` | 46,976 / 10,368 B | 1,496 B |
+| VIA | `152f555231f5bf010dab4439afb29cc04897531ba6b2a6b86c9220e7a30e01a1` | 55,720 / 1,624 B | 1,024 B |
+
+The owner-installed VIA application matched a full 57,344-byte flash readback
+with SHA-256
+`cc10592f86eb559d071f2b5b9894a114df99ec4a797419ccd9dfe5c94f4525d0`.
+That is the VIA BIN padded with `0xFF` through the end of application flash.
+The keyboard booted over USB. The installation log records matching saved
+keymaps, macros, layout and board settings against an earlier snapshot.
+Brightness differed from the earlier snapshot, and the brightness immediately
+before the update was unrecorded.
+
+A fresh offline rebuild with Arm GCC 13.3.1 and QMK CLI 1.2.0 reproduced both
+BINs. Both image checks and all seven native suites passed, including battery
+warning, battery-warning integration, battery dimming, host handoff, idle work,
+status lighting and USB report handling. Python discovery passed 331 tests.
+The VIA contract audit passed locally. USB metadata and LED layout matched the
+pre-lighting candidate. The official VIA schema and hosted discovery were
+outside these checks. Both images flag flash growth, greater RAM margin and
+changed hashes against v0.9.8. The margins exclude reserved stacks and give no
+measurement of peak stack use.
+
+Hardware acceptance remains open for the new lighting and battery cues,
+Windows and Bluetooth wake, the full host-switching matrix, and VIA settings
+restore. Use the v0.9.8 release page for the published firmware downloads.

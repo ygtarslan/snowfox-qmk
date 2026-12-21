@@ -121,6 +121,9 @@ void usb_endpoint_in_stop(usb_endpoint_in_t *endpoint) {
 
     osalSysLock();
     endpoint->config.usbp->in_params[endpoint->config.ep - 1U] = NULL;
+#ifdef USB_IN_TRACKED_TRANSFERS
+    ++endpoint->tx_epoch;
+#endif
 
     bqSuspendI(&endpoint->obqueue);
     obqResetI(&endpoint->obqueue);
@@ -144,6 +147,9 @@ void usb_endpoint_out_stop(usb_endpoint_out_t *endpoint) {
 }
 
 void usb_endpoint_in_suspend_cb(usb_endpoint_in_t *endpoint) {
+#ifdef USB_IN_TRACKED_TRANSFERS
+    ++endpoint->tx_epoch;
+#endif
     bqSuspendI(&endpoint->obqueue);
     obqResetI(&endpoint->obqueue);
 
@@ -166,6 +172,9 @@ void usb_endpoint_out_wakeup_cb(usb_endpoint_out_t *endpoint) {
 }
 
 void usb_endpoint_in_configure_cb(usb_endpoint_in_t *endpoint) {
+#ifdef USB_IN_TRACKED_TRANSFERS
+    ++endpoint->tx_epoch;
+#endif
     usbInitEndpointI(endpoint->config.usbp, endpoint->config.ep, &endpoint->ep_config);
     obqResetI(&endpoint->obqueue);
     bqResumeX(&endpoint->obqueue);
@@ -206,6 +215,9 @@ void usb_endpoint_in_tx_complete_cb(USBDriver *usbp, usbep_t ep) {
             endpoint->report_storage->set_report(endpoint->report_storage->reports, buffer, n);
         }
         obqReleaseEmptyBufferI(&endpoint->obqueue);
+#ifdef USB_IN_TRACKED_TRANSFERS
+        ++endpoint->tx_completed;
+#endif
     }
 
     /* Checking if there is a buffer ready for transmission.*/
@@ -319,6 +331,37 @@ bool usb_endpoint_in_is_inactive(usb_endpoint_in_t *endpoint) {
 
     return inactive;
 }
+
+#ifdef USB_IN_TRACKED_TRANSFERS
+usb_in_progress_t usb_endpoint_in_progress(usb_endpoint_in_t *endpoint) {
+    osalSysLock();
+    usb_in_progress_t progress = {
+        .epoch = endpoint->tx_epoch,
+        .completed = endpoint->tx_completed,
+        .active = usbGetDriverStateI(endpoint->config.usbp) == USB_ACTIVE,
+    };
+    osalSysUnlock();
+    return progress;
+}
+
+bool usb_endpoint_in_try_send_tracked(usb_endpoint_in_t *endpoint, const uint8_t *data, size_t size, usb_in_progress_t before) {
+    output_buffers_queue_t *queue = &endpoint->obqueue;
+    osalSysLock();
+    bool sent = false;
+    // Reserve an idle endpoint atomically. Do not clear existing packets or
+    // wait for room, as a timeout/queue reset cannot stand for a completion.
+    if (before.active && before.epoch == endpoint->tx_epoch && before.completed == endpoint->tx_completed &&
+        usbGetDriverStateI(endpoint->config.usbp) == USB_ACTIVE &&
+        !queue->suspended && obqIsEmptyI(queue) && queue->ptr == NULL && !usbGetTransmitStatusI(endpoint->config.usbp, endpoint->config.ep) &&
+        size && size <= queue->bsize - sizeof(size_t) && obqGetEmptyBufferTimeoutS(queue, TIME_IMMEDIATE) == MSG_OK) {
+        memcpy(queue->ptr, data, size);
+        obqPostFullBufferS(queue, size);
+        sent = true;
+    }
+    osalSysUnlock();
+    return sent;
+}
+#endif
 
 size_t usb_endpoint_out_receive_bytes(usb_endpoint_out_t *endpoint, uint8_t *data, size_t size, sysinterval_t timeout) {
     osalDbgCheck((endpoint != NULL) && (data != NULL) && (size > 0U));

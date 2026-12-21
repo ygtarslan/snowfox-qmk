@@ -23,6 +23,10 @@
 #include "timer.h"
 #include "wait.h"
 #include "usb_endpoints.h"
+
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
 #include "usb_device_state.h"
 #include "usb_descriptor.h"
 #include "usb_driver.h"
@@ -283,6 +287,13 @@ static bool usb_requests_hook_cb(USBDriver *usbp) {
                         break;
                     case HID_REQ_SetProtocol:
                         if (setup->wIndex == KEYBOARD_INTERFACE) {
+#ifdef USB_IN_TRACKED_TRANSFERS
+                            if (setup->wValue.lbyte != usb_device_state_get_protocol()) {
+                                osalSysLockFromISR();
+                                ++usb_endpoints_in[USB_ENDPOINT_IN_KEYBOARD].tx_epoch;
+                                osalSysUnlockFromISR();
+                            }
+#endif
                             usb_device_state_set_protocol(setup->wValue.lbyte);
                         }
                         usbSetupTransfer(usbp, NULL, 0, NULL);
@@ -390,6 +401,15 @@ __attribute__((weak)) void restart_usb_driver(USBDriver *usbp) {
  * @return false Failure
  */
 bool send_report(usb_endpoint_in_lut_t endpoint, void *report, size_t size) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    ifdef RAW_ENABLE
+    if (endpoint != USB_ENDPOINT_IN_RAW)
+#    endif
+    {
+        if (eeprom_driver_faulted()) return false;
+        eeprom_driver_usb_report();
+    }
+#endif
     return usb_endpoint_in_send(&usb_endpoints_in[endpoint], (uint8_t *)report, size, TIME_MS2I(100), false);
 }
 
@@ -524,6 +544,9 @@ void raw_hid_task(void) {
     uint8_t buffer[RAW_EPSIZE];
     while (receive_report(USB_ENDPOINT_OUT_RAW, buffer, sizeof(buffer))) {
         raw_hid_receive(buffer, sizeof(buffer));
+#    ifdef EEPROM_DRIVER_FAULT_RECOVERY
+        if (eeprom_driver_faulted()) return;
+#    endif
     }
 }
 

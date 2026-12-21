@@ -12,11 +12,14 @@
 #include "usb_driver.h"
 #include "report.h"
 
-extern usb_endpoint_in_t     usb_endpoints_in[USB_ENDPOINT_IN_COUNT];
-extern usb_endpoint_in_lut_t usb_endpoint_interface_lut[TOTAL_INTERFACES];
+extern usb_endpoint_in_t usb_endpoints_in[USB_ENDPOINT_IN_COUNT];
 
-void usb_set_report(usb_fs_report_t **reports, const uint8_t *data, size_t length) {
-    if (*reports == NULL) {
+void usb_set_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, const uint8_t *data, size_t length) {
+    if (reports == NULL || *reports == NULL || data == NULL) {
+        return;
+    }
+
+    if (length == 0 || length > sizeof((*reports)->data)) {
         return;
     }
 
@@ -25,27 +28,41 @@ void usb_set_report(usb_fs_report_t **reports, const uint8_t *data, size_t lengt
     memcpy(&(*reports)->data, data, length);
 }
 
-void usb_get_report(usb_fs_report_t **reports, uint8_t report_id, usb_fs_report_t *report) {
+bool usb_get_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id, usb_fs_report_t *report) {
     (void)report_id;
-    if (*reports == NULL) {
-        return;
+    if (reports == NULL || *reports == NULL || report == NULL) {
+        return false;
     }
 
-    report->length = (*reports)->length;
-    memcpy(&report->data, &(*reports)->data, report->length);
+    size_t length = (*reports)->length;
+    if (length > sizeof(report->data)) {
+        length = sizeof(report->data);
+    }
+    report->length = length;
+    memcpy(&report->data, &(*reports)->data, length);
+    return true;
 }
 
-void usb_reset_report(usb_fs_report_t **reports) {
-    if (*reports == NULL) {
+void usb_reset_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports) {
+    if (reports == NULL || *reports == NULL) {
         return;
     }
 
-    memset(&(*reports)->data, 0, (*reports)->length);
+    size_t length = (*reports)->length;
+    if (length > sizeof((*reports)->data)) {
+        length = sizeof((*reports)->data);
+    }
+    (*reports)->length = length;
+    memset(&(*reports)->data, 0, length);
     (*reports)->idle_rate   = 0;
     (*reports)->last_report = 0;
 }
 
-void usb_shared_set_report(usb_fs_report_t **reports, const uint8_t *data, size_t length) {
+void usb_shared_set_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, const uint8_t *data, size_t length) {
+    if (reports == NULL || data == NULL || length == 0 || length > sizeof(((usb_fs_report_t *)0)->data)) {
+        return;
+    }
+
     uint8_t report_id = data[0];
 
     if (report_id > REPORT_ID_COUNT || reports[report_id] == NULL) {
@@ -57,21 +74,35 @@ void usb_shared_set_report(usb_fs_report_t **reports, const uint8_t *data, size_
     memcpy(&reports[report_id]->data, data, length);
 }
 
-void usb_shared_get_report(usb_fs_report_t **reports, uint8_t report_id, usb_fs_report_t *report) {
-    if (report_id > REPORT_ID_COUNT || reports[report_id] == NULL) {
+bool usb_shared_get_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id, usb_fs_report_t *report) {
+    if (reports == NULL || report_id > REPORT_ID_COUNT || reports[report_id] == NULL || report == NULL) {
+        return false;
+    }
+
+    size_t length = reports[report_id]->length;
+    if (length > sizeof(report->data)) {
+        length = sizeof(report->data);
+    }
+    report->length = length;
+    memcpy(&report->data, &reports[report_id]->data, length);
+    return true;
+}
+
+void usb_shared_reset_report(usb_fs_report_t *USB_REPORT_PTR_CONST *reports) {
+    if (reports == NULL) {
         return;
     }
 
-    report->length = reports[report_id]->length;
-    memcpy(&report->data, &reports[report_id]->data, report->length);
-}
-
-void usb_shared_reset_report(usb_fs_report_t **reports) {
     for (int i = 0; i <= REPORT_ID_COUNT; i++) {
         if (reports[i] == NULL) {
             continue;
         }
-        memset(&reports[i]->data, 0, reports[i]->length);
+        size_t length = reports[i]->length;
+        if (length > sizeof(reports[i]->data)) {
+            length = sizeof(reports[i]->data);
+        }
+        reports[i]->length = length;
+        memset(&reports[i]->data, 0, length);
         reports[i]->idle_rate   = 0;
         reports[i]->last_report = 0;
     }
@@ -94,13 +125,15 @@ bool usb_get_report_cb(USBDriver *driver) {
         return false;
     }
 
-    usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
+    USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
 
     if (report_storage == NULL) {
         return false;
     }
 
-    report_storage->get_report(report_storage->reports, report_id, &report);
+    if (!report_storage->get_report(report_storage->reports, report_id, &report) || report.length > sizeof(report.data)) {
+        return false;
+    }
 
     usbSetupTransfer(driver, (uint8_t *)report.data, report.length, NULL);
 
@@ -109,7 +142,7 @@ bool usb_get_report_cb(USBDriver *driver) {
 
 static bool run_idle_task = false;
 
-void usb_set_idle_rate(usb_fs_report_t **reports, uint8_t report_id, uint8_t idle_rate) {
+void usb_set_idle_rate(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id, uint8_t idle_rate) {
     (void)report_id;
 
     if (*reports == NULL) {
@@ -121,7 +154,7 @@ void usb_set_idle_rate(usb_fs_report_t **reports, uint8_t report_id, uint8_t idl
     run_idle_task |= idle_rate != 0;
 }
 
-uint8_t usb_get_idle_rate(usb_fs_report_t **reports, uint8_t report_id) {
+uint8_t usb_get_idle_rate(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id) {
     (void)report_id;
 
     if (*reports == NULL) {
@@ -131,7 +164,7 @@ uint8_t usb_get_idle_rate(usb_fs_report_t **reports, uint8_t report_id) {
     return (*reports)->idle_rate / 4;
 }
 
-bool usb_idle_timer_elapsed(usb_fs_report_t **reports, uint8_t report_id) {
+bool usb_idle_timer_elapsed(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id) {
     (void)report_id;
 
     if (*reports == NULL) {
@@ -150,7 +183,7 @@ bool usb_idle_timer_elapsed(usb_fs_report_t **reports, uint8_t report_id) {
     return chTimeI2MS(chVTTimeElapsedSinceX(last_report)) >= idle_rate;
 }
 
-void usb_shared_set_idle_rate(usb_fs_report_t **reports, uint8_t report_id, uint8_t idle_rate) {
+void usb_shared_set_idle_rate(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id, uint8_t idle_rate) {
     // USB spec demands that a report_id of 0 would set the idle rate for all
     // reports of that endpoint, but this can easily lead to resource
     // exhaustion, therefore we deliberalty break the spec at this point.
@@ -163,7 +196,7 @@ void usb_shared_set_idle_rate(usb_fs_report_t **reports, uint8_t report_id, uint
     run_idle_task |= idle_rate != 0;
 }
 
-uint8_t usb_shared_get_idle_rate(usb_fs_report_t **reports, uint8_t report_id) {
+uint8_t usb_shared_get_idle_rate(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id) {
     if (report_id > REPORT_ID_COUNT || reports[report_id] == NULL) {
         return 0;
     }
@@ -171,7 +204,7 @@ uint8_t usb_shared_get_idle_rate(usb_fs_report_t **reports, uint8_t report_id) {
     return reports[report_id]->idle_rate / 4;
 }
 
-bool usb_shared_idle_timer_elapsed(usb_fs_report_t **reports, uint8_t report_id) {
+bool usb_shared_idle_timer_elapsed(usb_fs_report_t *USB_REPORT_PTR_CONST *reports, uint8_t report_id) {
     if (report_id > REPORT_ID_COUNT || reports[report_id] == NULL) {
         return false;
     }
@@ -197,7 +230,7 @@ void usb_idle_task(void) {
     bool                   non_zero_idle_rate_found = false;
 
     for (int ep = 0; ep < USB_ENDPOINT_IN_COUNT; ep++) {
-        usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
+        USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
 
         if (report_storage == NULL) {
             continue;
@@ -214,7 +247,9 @@ void usb_idle_task(void) {
                     osalSysLock();
                     report_storage->get_report(report_storage->reports, report_id, &report);
                     osalSysUnlock();
-                    send_report(ep, &report.data, report.length);
+                    if (report.length > 0 && report.length <= sizeof(report.data)) {
+                        send_report(ep, &report.data, report.length);
+                    }
                 }
             }
             continue;
@@ -229,7 +264,9 @@ void usb_idle_task(void) {
             osalSysLock();
             report_storage->get_report(report_storage->reports, 0, &report);
             osalSysUnlock();
-            send_report(ep, &report.data, report.length);
+            if (report.length > 0 && report.length <= sizeof(report.data)) {
+                send_report(ep, &report.data, report.length);
+            }
         }
     }
 
@@ -253,7 +290,7 @@ bool usb_get_idle_cb(USBDriver *driver) {
         return false;
     }
 
-    usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
+    USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
 
     if (report_storage == NULL) {
         return false;
@@ -282,7 +319,7 @@ bool usb_set_idle_cb(USBDriver *driver) {
         return false;
     }
 
-    usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
+    USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage = usb_endpoints_in[ep].report_storage;
 
     if (report_storage == NULL) {
         return false;

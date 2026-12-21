@@ -14,7 +14,7 @@
       "label": "Lighting",
       "content": [
         {
-          "label": "RGB Matrix",
+          "label": "Backlight",
           "content": [
             {
               "label": "Brightness",
@@ -113,7 +113,7 @@
               ]
             },
             {
-              "label": "Effect Speed",
+              "label": "Effect speed",
               "type": "range",
               "options": [
                 0,
@@ -147,7 +147,7 @@
           "label": "Battery",
           "content": [
             {
-              "label": "RGB idle timeout",
+              "label": "Backlight idle timeout",
               "type": "dropdown",
               "options": [["Off", 1], ["1 minute", 2], ["3 minutes", 0], ["5 minutes", 3], ["10 minutes", 4]],
               "content": ["snowfox_rgb_idle_timeout", 0, 65]
@@ -164,7 +164,7 @@
           "showIf": "{id_firmware_version} >= 1",
           "content": [
             {
-              "label": "Rollover",
+              "label": "Key rollover",
               "type": "dropdown",
               "options": [["6-key compatibility", 0], ["N-key rollover", 1]],
               "content": ["snowfox_usb_rollover", 0, 58]
@@ -184,19 +184,19 @@
               ]
             },
             {
-              "label": "Host slot",
+              "label": "Bluetooth slot",
               "type": "dropdown",
               "options": [
                 [
-                  "Host 1",
+                  "Bluetooth slot 1",
                   1
                 ],
                 [
-                  "Host 2",
+                  "Bluetooth slot 2",
                   2
                 ],
                 [
-                  "Host 3",
+                  "Bluetooth slot 3",
                   3
                 ]
               ],
@@ -205,10 +205,16 @@
                 0,
                 49
               ]
-            },
+            }
+          ]
+        },
+        {
+          "label": "Bluetooth actions",
+          "content": [
             {
-              "label": "Pair selected host",
+              "label": "Pair selected Bluetooth slot",
               "type": "button",
+              "options": [1],
               "content": [
                 "snowfox_radio_pair",
                 0,
@@ -216,43 +222,73 @@
               ]
             },
             {
-              "label": "Connect selected host",
+              "label": "Connect selected Bluetooth slot",
               "type": "button",
+              "options": [1],
               "content": ["snowfox_radio_connect", 0, 52]
             },
             {
               "label": "Disconnect Bluetooth",
               "type": "button",
+              "options": [1],
               "content": ["snowfox_radio_disconnect", 0, 53]
             }
           ]
         },
         {
-          "label": "OS profiles",
+          "label": "Mac / Windows layouts",
           "content": [
             {
-              "label": "USB",
+              "label": "USB layout",
               "type": "dropdown",
-              "options": [["Remember wired layout", 0], ["Mac", 1], ["Windows", 2]],
+              "options": [["Remember USB layout", 0], ["Mac", 1], ["Windows", 2]],
               "content": ["snowfox_usb_profile", 0, 54]
             },
             {
-              "label": "Bluetooth host 1",
+              "label": "Bluetooth slot 1 layout",
               "type": "dropdown",
               "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
               "content": ["snowfox_bt1_profile", 0, 55]
             },
             {
-              "label": "Bluetooth host 2",
+              "label": "Bluetooth slot 2 layout",
               "type": "dropdown",
               "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
               "content": ["snowfox_bt2_profile", 0, 56]
             },
             {
-              "label": "Bluetooth host 3",
+              "label": "Bluetooth slot 3 layout",
               "type": "dropdown",
               "options": [["Keep current layout", 0], ["Mac", 1], ["Windows", 2]],
               "content": ["snowfox_bt3_profile", 0, 57]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Keyboard",
+      "showIf": "{id_firmware_version} >= 2",
+      "content": [
+        {
+          "label": "Fn Layout",
+          "content": [
+            {
+              "label": "Current Fn layout",
+              "type": "label",
+              "content": ["snowfox_fn_layout_status", 0, 66]
+            },
+            {
+              "label": "Apply Classic (replaces Fn edits)",
+              "type": "button",
+              "options": [1],
+              "content": ["snowfox_fn_apply_classic", 0, 67]
+            },
+            {
+              "label": "Apply Enhanced (replaces Fn edits)",
+              "type": "button",
+              "options": [1],
+              "content": ["snowfox_fn_apply_enhanced", 0, 68]
             }
           ]
         }
@@ -262,17 +298,17 @@
   "customKeycodes": [
     {
       "name": "Snowfox Bluetooth 1",
-      "title": "Tap to connect to host 1, hold for three seconds to pair",
+      "title": "Tap to connect to Bluetooth slot 1; hold for three seconds to pair",
       "shortName": "BT1"
     },
     {
       "name": "Snowfox Bluetooth 2",
-      "title": "Tap to connect to host 2, hold for three seconds to pair",
+      "title": "Tap to connect to Bluetooth slot 2; hold for three seconds to pair",
       "shortName": "BT2"
     },
     {
       "name": "Snowfox Bluetooth 3",
-      "title": "Tap to connect to host 3, hold for three seconds to pair",
+      "title": "Tap to connect to Bluetooth slot 3; hold for three seconds to pair",
       "shortName": "BT3"
     },
     {
@@ -282,7 +318,7 @@
     },
     {
       "name": "Snowfox Bluetooth Link",
-      "title": "Connect or disconnect the selected Bluetooth host",
+      "title": "Connect or disconnect the selected Bluetooth slot",
       "shortName": "Link"
     },
     {
@@ -292,7 +328,7 @@
     },
     {
       "name": "Snowfox Screenshot",
-      "title": "Open the screenshot selection tool for the active OS layout",
+      "title": "Open the screenshot selection tool for the active Mac or Windows layout",
       "shortName": "Shot"
     },
     {

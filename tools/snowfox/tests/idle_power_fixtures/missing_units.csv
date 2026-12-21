@@ -1,0 +1,49 @@
+# Synthetic missing-unit fixture, not a physical measurement.
+# format: snowfox-idle-power-v1
+# window_id: missing-unit-window
+# scenario: rgb_manually_off
+# repeat: 1
+# target: via
+# firmware_version: 0.9.8
+# firmware_revision: 09f1bf8b
+# firmware_sha256: 539556186ff37b0ab79a96540b2d094efd800af4f66b0bb4dc575249fc63bbfc
+# host_state: synthetic macOS awake Bluetooth connected idle
+# connection: bluetooth
+# power_source: battery_only
+# measurement_point: battery_series
+# instrument: synthetic inline meter
+# resolution_value: 0.1
+# resolution_unit: mA
+# nominal_interval_s: 1
+# max_gap_s: 5
+# stabilization_s: 5
+# window_s: 20
+# battery_condition: synthetic fixture, RGB manually off
+# notes: rows without units are excluded and make the window partial
+t_s,current,unit
+0.000,10.5,mA
+1.000,10.5,mA
+2.000,10.5,mA
+3.000,10.5,mA
+4.000,10.5,mA
+5.000,10.5,mA
+6.000,10.5,mA
+7.000,10.5,mA
+8.000,10.5,
+9.000,10.5,
+10.000,10.5,unknown
+11.000,10.5,mA
+12.000,10.5,mA
+13.000,10.5,mA
+14.000,10.5,mA
+15.000,10.5,mA
+16.000,10.5,mA
+17.000,10.5,mA
+18.000,10.5,mA
+19.000,10.5,mA
+20.000,10.5,mA
+21.000,10.5,mA
+22.000,10.5,mA
+23.000,10.5,mA
+24.000,10.5,mA
+25.000,10.5,mA

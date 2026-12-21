@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "quantum.h"
 #include "sled1734x.h"
+#include "battery_dimming.h"
 
 enum {
     CHIP_COUNT = 2,
@@ -61,8 +62,14 @@ static struct {
 } indicator[SNOWFOX_INDICATOR_COUNT];
 static bool powered;
 static bool lit;
+static bool flush_pending = true;
 static uint32_t lighting_load;
 static uint16_t dark_since;
+#if SNOWFOX_LOW_BATTERY_DIMMING
+static uint8_t dim_from = UINT8_MAX;
+static uint8_t dim_target = UINT8_MAX;
+static uint32_t dim_started;
+#endif
 
 static void write_page(uint8_t chip, uint8_t page, uint8_t reg, const uint8_t *data, size_t count) {
     const uint8_t header[] = {SPI_WRITE | page, reg};
@@ -82,6 +89,7 @@ static void set_power(bool on) {
     if (powered != on) {
         write_function(REG_POWER, on ? 1 : 0);
         powered = on;
+        flush_pending = true;
     }
 }
 
@@ -92,6 +100,7 @@ static void set_current(uint8_t chip, uint8_t units) {
 }
 
 static void lighting_init(void) {
+    flush_pending = true;
     for (uint8_t slot = 0; slot < SNOWFOX_INDICATOR_COUNT; ++slot) {
         indicator[slot].chip = CHIP_COUNT;
     }
@@ -132,9 +141,13 @@ static void lighting_set_color(int index, uint8_t red, uint8_t green, uint8_t bl
     }
     const uint8_t chip = red_channel[index] / CHANNELS_PER_CHIP;
     const uint8_t channel = red_channel[index] % CHANNELS_PER_CHIP;
-    pixel[chip][channel] = red;
-    pixel[chip][channel + 12] = green;
-    pixel[chip][channel + 24] = blue;
+    if (pixel[chip][channel] != red || pixel[chip][channel + 12] != green ||
+        pixel[chip][channel + 24] != blue) {
+        pixel[chip][channel] = red;
+        pixel[chip][channel + 12] = green;
+        pixel[chip][channel + 24] = blue;
+        flush_pending = true;
+    }
 }
 
 static void lighting_set_all(uint8_t red, uint8_t green, uint8_t blue) {
@@ -145,23 +158,40 @@ static void lighting_set_all(uint8_t red, uint8_t green, uint8_t blue) {
 
 void snowfox_lighting_set_indicator(snowfox_indicator_t slot, uint8_t index, uint8_t red, uint8_t green, uint8_t blue) {
     if (index >= RGB_MATRIX_LED_COUNT) {
-        indicator[slot].chip = CHIP_COUNT;
+        if (indicator[slot].chip != CHIP_COUNT) {
+            indicator[slot].chip = CHIP_COUNT;
+            flush_pending = true;
+        }
         return;
     }
-    indicator[slot].chip = red_channel[index] / CHANNELS_PER_CHIP;
-    indicator[slot].channel = red_channel[index] % CHANNELS_PER_CHIP;
-    indicator[slot].color = (rgb_t){red, green, blue};
+    const uint8_t chip = red_channel[index] / CHANNELS_PER_CHIP;
+    const uint8_t channel = red_channel[index] % CHANNELS_PER_CHIP;
+    if (indicator[slot].chip != chip || indicator[slot].channel != channel ||
+        indicator[slot].color.r != red || indicator[slot].color.g != green ||
+        indicator[slot].color.b != blue) {
+        indicator[slot].chip = chip;
+        indicator[slot].channel = channel;
+        indicator[slot].color = (rgb_t){red, green, blue};
+        flush_pending = true;
+    }
 }
 
 void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t opacity) {
-    tint_color[0] = red;
-    tint_color[1] = green;
-    tint_color[2] = blue;
-    tint_opacity = opacity;
+    if (tint_color[0] != red || tint_color[1] != green || tint_color[2] != blue ||
+        tint_opacity != opacity) {
+        tint_color[0] = red;
+        tint_color[1] = green;
+        tint_color[2] = blue;
+        tint_opacity = opacity;
+        flush_pending = true;
+    }
 }
 
 void snowfox_lighting_set_indicator_background(snowfox_indicator_t slot, uint8_t level) {
-    indicator[slot].background = level;
+    if (indicator[slot].background != level) {
+        indicator[slot].background = level;
+        flush_pending = true;
+    }
 }
 
 enum {
@@ -181,8 +211,12 @@ enum {
 };
 
 bool snowfox_lighting_set_usb_sweep(bool wired, uint16_t elapsed) {
+    const bool active = wired && elapsed < SWEEP_END_MS;
+    if (active != usb_sweep_active || (active && elapsed != usb_sweep_elapsed)) {
+        flush_pending = true;
+    }
     usb_sweep_elapsed = elapsed;
-    usb_sweep_active = wired && elapsed < SWEEP_END_MS;
+    usb_sweep_active = active;
     return usb_sweep_active;
 }
 
@@ -228,10 +262,50 @@ static void usb_sweep_pixels(uint8_t chip, uint8_t *red, uint8_t *mask) {
     }
 }
 
+#if SNOWFOX_LOW_BATTERY_DIMMING
+static uint8_t dim_interpolate(uint8_t from, uint8_t to, uint8_t amount) {
+    return (from * (UINT8_MAX - amount) + to * amount + UINT8_MAX / 2) / UINT8_MAX;
+}
+
+static uint8_t lighting_dim_effective(uint32_t now) {
+    if (dim_from == dim_target) {
+        return dim_target;
+    }
+    const uint32_t elapsed = now - dim_started;
+    if (elapsed >= SNOWFOX_DIM_FADE_MS) {
+        return dim_target;
+    }
+    const uint8_t progress = snowfox_lighting_ease((uint32_t)elapsed * UINT8_MAX / SNOWFOX_DIM_FADE_MS);
+    return dim_interpolate(dim_from, dim_target, progress);
+}
+
+static uint8_t lighting_dim_cap(void) {
+    const uint32_t now = timer_read32();
+    const uint8_t target = snowfox_battery_dimming_cap();
+    if (target != dim_target) {
+        dim_from = lighting_dim_effective(now);
+        dim_target = target;
+        dim_started = now;
+    }
+    const uint8_t cap = lighting_dim_effective(now);
+    if (dim_from == dim_target || now - dim_started >= SNOWFOX_DIM_FADE_MS) {
+        dim_from = dim_target;
+    }
+    return cap;
+}
+#endif
+
 static void lighting_flush(void) {
     const uint8_t sweep_background = usb_sweep_background();
     const uint8_t base_weight = UINT8_MAX - tint_opacity;
+#if SNOWFOX_LOW_BATTERY_DIMMING
+    const uint8_t requested_val = rgb_matrix_get_val();
+    const uint8_t dim_cap = lighting_dim_cap();
+    const uint8_t capped_val = MIN(requested_val, dim_cap);
+    const uint16_t ceiling = (capped_val * base_weight + 127) / UINT8_MAX + tint_opacity;
+#else
     const uint16_t ceiling = (rgb_matrix_get_val() * base_weight + 127) / UINT8_MAX + tint_opacity;
+#endif
     const uint8_t backlight_current = MAX(MIN_CURRENT, (ceiling * MAX_CURRENT + 254) / UINT8_MAX);
 
     bool any_lit = false;
@@ -253,6 +327,12 @@ static void lighting_flush(void) {
                 continue;
             }
             if (indicator[slot].background) {
+                // A partly restored key may also carry a cue colour added on top.
+                // Every existing release passes black here, so its frames are unchanged.
+                const rgb_t added = indicator[slot].color;
+                if (added.r || added.g || added.b) {
+                    units = MAX_CURRENT;
+                }
                 restoring[restore_count++] = slot;
                 continue;
             }
@@ -282,6 +362,13 @@ static void lighting_flush(void) {
             const uint8_t bit = 1u << (channel % 8);
             // Dedicated indicators take precedence over both animated overlays.
             const bool is_indicator = untinted[channel / 8] & bit;
+#if SNOWFOX_LOW_BATTERY_DIMMING
+            // Cap only the background effect pixels; cue overlays and
+            // indicators below keep their full contribution.
+            if (!is_indicator && capped_val < requested_val) {
+                value = (uint16_t)value * capped_val / requested_val;
+            }
+#endif
             if (!is_indicator && tint_opacity && (enabled_channels[chip][channel / 8] & bit)) {
                 const uint8_t hue = tint_color[(channel / 12) % 3];
                 value = (value * base_weight + hue * tint_opacity + 127) / UINT8_MAX;
@@ -297,7 +384,9 @@ static void lighting_flush(void) {
                 const uint8_t slot = restoring[i];
                 const uint8_t key = indicator[slot].channel;
                 if (channel == key || channel == key + 12 || channel == key + 24) {
-                    value = (value * indicator[slot].background + 127) / UINT8_MAX;
+                    const rgb_t added = indicator[slot].color;
+                    const uint8_t extra = channel == key ? added.r : channel == key + 12 ? added.g : added.b;
+                    value = MIN(UINT8_MAX, (value * indicator[slot].background + 127) / UINT8_MAX + extra);
                     break;
                 }
             }
@@ -336,6 +425,11 @@ static void lighting_flush(void) {
         dark_since = timer_read();
     }
     lit = any_lit;
+    flush_pending = false;
+}
+
+bool snowfox_lighting_flush_pending(void) {
+    return flush_pending;
 }
 
 uint32_t snowfox_lighting_load(void) {

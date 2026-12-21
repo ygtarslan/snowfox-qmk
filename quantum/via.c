@@ -37,6 +37,10 @@
 #include "version.h" // for QMK_BUILDDATE used in EEPROM magic
 #include "nvm_via.h"
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
+
 #if defined(SECURE_ENABLE)
 #    include "secure.h"
 #endif
@@ -285,7 +289,20 @@ __attribute__((weak)) bool via_command_kb(uint8_t *data, uint8_t length) {
     return false;
 }
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+static bool via_reject_storage_fault(uint8_t *data, uint8_t length) {
+    if (!eeprom_driver_faulted()) return false;
+    memset(data, 0, length);
+    data[0] = id_unhandled;
+    raw_hid_send(data, length);
+    return true;
+}
+#endif
+
 void raw_hid_receive(uint8_t *data, uint8_t length) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (!length || via_reject_storage_fault(data, length)) return;
+#endif
     uint8_t *command_id   = &(data[0]);
     uint8_t *command_data = &(data[1]);
 
@@ -490,6 +507,9 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
 
     // Return the same buffer, optionally with values changed
     // (i.e. returning state to the host, or the unhandled state).
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (via_reject_storage_fault(data, length)) return;
+#endif
     raw_hid_send(data, length);
 }
 

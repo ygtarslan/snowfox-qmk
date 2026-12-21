@@ -8,19 +8,19 @@ from milc import cli
 
 from qmk.info import info_json
 from qmk.commands import dump_lines
-from qmk.keyboard import keyboard_completer, keyboard_folder
+from qmk.keyboard import config_h, keyboard_completer, keyboard_folder
 from qmk.path import normpath
 from qmk.constants import GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, JOYSTICK_AXES
 
 
-def _gen_led_configs(info_data):
+def _gen_led_configs(info_data, const_led_config=False):
     lines = []
 
     if 'layout' in info_data.get('rgb_matrix', {}):
         lines.append('#ifdef RGB_MATRIX_ENABLE')
         lines.append('#include "rgb_matrix.h"')
         lines.append('')
-        lines.extend(_gen_led_config(info_data, 'rgb_matrix'))
+        lines.extend(_gen_led_config(info_data, 'rgb_matrix', const_led_config))
         lines.extend(_gen_led_duplicate_config(info_data, 'rgb_matrix'))
         lines.append('#endif')
         lines.append('')
@@ -37,8 +37,12 @@ def _gen_led_configs(info_data):
     return lines
 
 
-def _gen_led_config(info_data, config_type):
+def _gen_led_config(info_data, config_type, const_led_config=False):
     """Convert info.json content to g_led_config
+
+    With const_led_config the weak definition is const so the layout lives
+    in read-only flash; rgb_matrix.h must declare the matching const extern
+    (RGB_MATRIX_LED_CONFIG_CONST opt-in). The weak override is retained.
     """
     cols = info_data['matrix_size']['cols']
     rows = info_data['matrix_size']['rows']
@@ -57,7 +61,8 @@ def _gen_led_config(info_data, config_type):
         pos.append(f'{{{led_data.get("x", 0)}, {led_data.get("y", 0)}}}')
         flags.append(str(led_data.get('flags', 0)))
 
-    lines.append('__attribute__ ((weak)) led_config_t g_led_config = {')
+    const_qualifier = 'const ' if const_led_config else ''
+    lines.append(f'__attribute__ ((weak)) {const_qualifier}led_config_t g_led_config = {{')
     lines.append('  {')
     for line in matrix:
         lines.append(f'    {{ {", ".join(line)} }},')
@@ -314,10 +319,15 @@ def generate_keyboard_c(cli):
     """
     kb_info_json = info_json(cli.args.keyboard)
 
+    # Board opt-in from config.h: emit g_led_config as weak const so the
+    # layout stays in read-only flash. Presence matches #ifdef semantics;
+    # keyboards without the define keep the mutable weak default.
+    const_led_config = bool(config_h(cli.args.keyboard).get('RGB_MATRIX_LED_CONFIG_CONST', False))
+
     # Build the layouts.h file.
     keyboard_c_lines = [GPL2_HEADER_C_LIKE, GENERATED_HEADER_C_LIKE, '#include QMK_KEYBOARD_H', '']
 
-    keyboard_c_lines.extend(_gen_led_configs(kb_info_json))
+    keyboard_c_lines.extend(_gen_led_configs(kb_info_json, const_led_config))
     keyboard_c_lines.extend(_gen_matrix_mask(kb_info_json))
     keyboard_c_lines.extend(_gen_joystick_axes(kb_info_json))
     keyboard_c_lines.extend(_gen_chordal_hold_layout(kb_info_json))

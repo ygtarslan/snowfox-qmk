@@ -70,6 +70,10 @@ static uint32_t slot_since;
 static uint32_t feedback_since;
 static uint16_t slot_pressed_at;
 static snowfox_radio_light_t feedback;
+// Lighting metadata only: whether the attempt in progress, and the feedback it
+// produced, came from the radio's own reconnect logic rather than a user request.
+static bool automatic_attempt;
+static bool feedback_automatic;
 
 static char rx[32];
 static uint8_t rx_size;
@@ -85,6 +89,14 @@ static uint16_t repeat_since[REPORT_KINDS];
 static uint8_t reconnect_sync_step;
 static uint16_t reconnect_sync_since;
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "drivers/eeprom/eeprom_fault.h"
+// The radio cannot confirm delivery to the host. Remember that it may
+// own input even if it subsequently reports idle or USB becomes active.
+static uint8_t last_radio_report_slot;
+static bool radio_may_hold_input;
+#endif
+
 static bool wireless_allowed(void) {
     connection_host_t host = connection_get_host_raw();
     return host == CONNECTION_HOST_BLUETOOTH ||
@@ -98,6 +110,7 @@ static bool selected_link(void) {
 
 static void show_feedback(snowfox_radio_light_t signal) {
     feedback = signal;
+    feedback_automatic = automatic_attempt;
     feedback_since = timer_read32();
 }
 
@@ -315,6 +328,9 @@ static void radio_line(const char *line) {
                 change_link(LINK_PAIRING);
                 break;
             case 0x04:
+                if (link != LINK_CONNECTING && action == RADIO_NO_ACTION && !addressing_slot) {
+                    automatic_attempt = true; // the module reconnected on its own
+                }
                 if (!addressing_slot || slot_acknowledged) {
                     // The module can confirm a reconnect without reporting the earlier drop.
                     reconnect_sync_step = 0;
@@ -323,6 +339,9 @@ static void radio_line(const char *line) {
                 break;
             case 0x40:
                 if (link != LINK_PAIRING) {
+                    if (link != LINK_CONNECTING && action == RADIO_NO_ACTION && !addressing_slot) {
+                        automatic_attempt = true; // unsolicited paging
+                    }
                     change_link(LINK_CONNECTING);
                 }
                 break;
@@ -482,8 +501,22 @@ static void service_link(void) {
     if (restore_selection && wireless_allowed()) {
         restore_selection = false;
         if (current_slot != selected_slot) {
+            automatic_attempt = true; // saved selection restored without a key
             action = RADIO_CONNECT;
         }
+    }
+
+    // A late stale +KEYBOARD:n can leave current_slot on the previous host while
+    // the selected slot stays confirmed, dropping input until a user retry. Arm
+    // the same release-then-disconnect-then-reselect path a manual retry uses.
+    // Return so service_reports drains the neutral release burst before the
+    // disconnect; never pair, retry blindly or replay across hosts.
+    if (action == RADIO_NO_ACTION && selected_slot && current_slot != selected_slot &&
+        link == LINK_CONNECTED && !addressing_slot && !user_paused && !handoff_failed) {
+        automatic_attempt = true;
+        reset_reports();
+        action = RADIO_CONNECT;
+        return;
     }
 
     if (action != RADIO_NO_ACTION) {
@@ -514,6 +547,7 @@ static void service_link(void) {
     if (link == LINK_IDLE && wireless_allowed() && !restore_selection &&
         (!selected_slot || selected_slot == current_slot) &&
         timer_elapsed32(retry_since) >= retry_delay && SEND_COMMAND("AT+CONN\r\n")) {
+        automatic_attempt = true;
         change_link(LINK_CONNECTING);
         retry_delay = MIN(RETRY_MAX_MS, retry_delay * 2u);
     }
@@ -536,10 +570,16 @@ void bluetooth_init(void) {
 }
 
 void bluetooth_task(void) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     if (held_slot && timer_elapsed(slot_pressed_at) >= PAIR_HOLD_MS) {
         snowfox_radio_select(held_slot, true);
         held_slot = 0;
     }
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     drain_radio_rx();
 
     if (phase == RADIO_STARTUP) {
@@ -584,9 +624,16 @@ uint8_t bluetooth_keyboard_leds(void) {
 }
 
 static void submit_radio_report(radio_report_t report, bool repeat) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     if (!bluetooth_is_connected()) {
         return;
     }
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    last_radio_report_slot = current_slot;
+    radio_may_hold_input = true;
+#endif
     latest[report.kind] = report;
     queue_report(report);
     repeat_pending &= ~(1u << report.kind);
@@ -595,6 +642,46 @@ static void submit_radio_report(radio_report_t report, bool repeat) {
         repeat_since[report.kind] = timer_read();
     }
 }
+
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+bool snowfox_radio_recovery_needs_confirmation(void) {
+    return radio_may_hold_input;
+}
+
+bool snowfox_radio_recovery_task(void) {
+    enum { RADIO_DRAIN_LIMIT_MS = 120, RADIO_DISCONNECT_GRACE_MS = 40 };
+    static bool started, disconnect_sent, stopped;
+    static uint32_t started_at, disconnected_at;
+
+    if (stopped) return true;
+    if (!started) {
+        started = true;
+        started_at = timer_read32();
+        reset_reports();
+    }
+
+    if (disconnect_sent) {
+        if (timer_elapsed32(disconnected_at) < RADIO_DISCONNECT_GRACE_MS) return false;
+    } else {
+        drain_radio_rx();
+        if (last_radio_report_slot && current_slot == last_radio_report_slot &&
+            selected_link() && timer_elapsed32(started_at) < RADIO_DRAIN_LIMIT_MS) {
+            service_reports();
+            if (!queue_size && !resync && SEND_COMMAND("AT+DISCONN\r\n")) {
+                disconnect_sent = true;
+                disconnected_at = timer_read32();
+            }
+            return false;
+        }
+    }
+
+    // Keep Bluetooth off throughout the wired confirmation. Neither a UART
+    // drain nor a disconnect event clears the need for host confirmation.
+    palClearLine(RADIO_RESET);
+    stopped = true;
+    return true;
+}
+#endif
 
 void bluetooth_send_keyboard(report_keyboard_t *keyboard) {
     radio_report_t report = {.kind = KEYBOARD, .data = {keyboard->mods}};
@@ -627,6 +714,7 @@ void snowfox_radio_select(uint8_t slot, bool pair) {
         return;
     }
     held_slot = 0;
+    automatic_attempt = false; // a user request owns the attempt from here, even mid-retry
     if (selected_link() && slot == current_slot && !pair) {
         selected_slot = slot;
         save_selection();
@@ -648,6 +736,7 @@ void snowfox_radio_connect(void) {
 }
 
 void snowfox_radio_disconnect(void) {
+    automatic_attempt = false;
     reset_reports();
     slot_reply = SLOT_REPLY_OTHER;
     manual_host_switch = false;
@@ -715,7 +804,7 @@ const char *snowfox_radio_status(void) {
     }
 }
 
-snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
+static snowfox_radio_light_t progress_light(void) {
     if (phase == RADIO_READY && !handoff_failed) {
         if (link == LINK_PAIRING && !user_paused && action == RADIO_NO_ACTION) {
             return RADIO_LIGHT_PAIRING;
@@ -724,7 +813,28 @@ snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
             return RADIO_LIGHT_CONNECTING;
         }
     }
-    if (timer_elapsed32(feedback_since) < FEEDBACK_MS && feedback != RADIO_LIGHT_OFF) {
+    return RADIO_LIGHT_OFF;
+}
+
+static bool feedback_active(void) {
+    return timer_elapsed32(feedback_since) < FEEDBACK_MS && feedback != RADIO_LIGHT_OFF;
+}
+
+bool snowfox_radio_light_automatic(void) {
+    // Provenance of what snowfox_radio_light() reports without Fn: progress
+    // first, then feedback. The Fn-held status is never automatic.
+    if (progress_light() != RADIO_LIGHT_OFF) {
+        return automatic_attempt;
+    }
+    return feedback_active() && feedback_automatic;
+}
+
+snowfox_radio_light_t snowfox_radio_light(bool show_selected) {
+    const snowfox_radio_light_t progress = progress_light();
+    if (progress != RADIO_LIGHT_OFF) {
+        return progress;
+    }
+    if (feedback_active()) {
         return feedback;
     }
     if (!show_selected) {

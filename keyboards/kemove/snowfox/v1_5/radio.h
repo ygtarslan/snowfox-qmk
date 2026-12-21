@@ -21,7 +21,14 @@ void snowfox_radio_slot_key(uint8_t slot, bool pressed);
 uint8_t snowfox_radio_slot(void);
 uint8_t snowfox_radio_connected_slot(void);
 snowfox_radio_light_t snowfox_radio_light(bool show_selected);
+// True when the cue snowfox_radio_light(false) reports comes from an automatic
+// reconnect or its outcome rather than a user request. Lighting metadata only.
+bool snowfox_radio_light_automatic(void);
 const char *snowfox_radio_status(void);
 void snowfox_radio_keypress(void);
 bool snowfox_radio_usb_suspended(void);
 bool snowfox_radio_switching_host(void);
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+bool snowfox_radio_recovery_needs_confirmation(void);
+bool snowfox_radio_recovery_task(void);
+#endif

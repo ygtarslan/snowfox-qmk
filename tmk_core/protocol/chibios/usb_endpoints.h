@@ -129,7 +129,11 @@ typedef enum {
 
 #define IS_VALID_USB_ENDPOINT_IN_LUT(i) ((i) >= 0 && (i) < USB_ENDPOINT_IN_COUNT)
 
+#if defined(USB_REPORT_METADATA_CONST)
+extern const usb_endpoint_in_lut_t usb_endpoint_interface_lut[TOTAL_INTERFACES];
+#else
 extern usb_endpoint_in_lut_t usb_endpoint_interface_lut[TOTAL_INTERFACES];
+#endif
 
 typedef enum {
 #if defined(RAW_ENABLE)

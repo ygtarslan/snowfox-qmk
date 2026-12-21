@@ -32,6 +32,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "debug.h"
 #include "quantum.h"
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
+
 #ifdef BACKLIGHT_ENABLE
 #    include "backlight.h"
 #endif
@@ -313,6 +317,9 @@ void process_record_handler(keyrecord_t *record) {
     }
 #else
     action_t action = store_or_get_action(record->event.pressed, record->event.key);
+#endif
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
 #endif
     ac_dprintf("ACTION: ");
     debug_action(action);

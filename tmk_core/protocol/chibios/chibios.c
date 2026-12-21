@@ -34,6 +34,10 @@
 #include "debug.h"
 #include "print.h"
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
+
 #ifndef EARLY_INIT_PERFORM_BOOTLOADER_JUMP
 // Change this to be TRUE once we've migrated keyboards to the new init system
 // Remember to change docs/platformdev_chibios_earlyinit.md as well.
@@ -178,6 +182,10 @@ void protocol_pre_task(void) {
     if (USB_DRIVER.state == USB_SUSPENDED) {
         dprintln("suspending keyboard");
         while (USB_DRIVER.state == USB_SUSPENDED) {
+#    ifdef EEPROM_DRIVER_FAULT_RECOVERY
+            // The suspend scan can discover a fault while Bluetooth is active.
+            if (eeprom_driver_faulted()) return;
+#    endif
             /* Do this in the suspended state */
             suspend_power_down(); // on AVR this deep sleeps for 15ms
             /* Remote wakeup */

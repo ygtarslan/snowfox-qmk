@@ -17,6 +17,10 @@
 #include "quantum.h"
 #include "process_quantum.h"
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
+
 #ifdef SLEEP_LED_ENABLE
 #    include "sleep_led.h"
 #endif
@@ -230,11 +234,17 @@ void shutdown_quantum(bool jump_to_bootloader) {
 }
 
 void reset_keyboard(void) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     shutdown_quantum(true);
     bootloader_jump();
 }
 
 void soft_reset_keyboard(void) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     shutdown_quantum(false);
     mcu_reset();
 }
@@ -275,16 +285,33 @@ uint16_t get_event_keycode(keyevent_t event, bool update_layer_cache) {
 
 /* Get keycode, and then process pre tapping functionality */
 bool pre_process_record_quantum(keyrecord_t *record) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return false;
+    uint16_t keycode = get_record_keycode(record, true);
+    if (eeprom_driver_faulted() || !pre_process_record_modules(keycode, record)) return false;
+    keycode = get_record_keycode(record, true);
+    if (eeprom_driver_faulted() || !pre_process_record_kb(keycode, record)) return false;
+#    ifdef COMBO_ENABLE
+    keycode = get_record_keycode(record, true);
+    return !eeprom_driver_faulted() && process_combo(keycode, record);
+#    else
+    return true;
+#    endif
+#else
     return pre_process_record_modules(get_record_keycode(record, true), record) && pre_process_record_kb(get_record_keycode(record, true), record) &&
-#ifdef COMBO_ENABLE
+#    ifdef COMBO_ENABLE
            process_combo(get_record_keycode(record, true), record) &&
-#endif
+#    endif
            true;
+#endif
 }
 
 /* Get keycode, and then call keyboard function */
 void post_process_record_quantum(keyrecord_t *record) {
     uint16_t keycode = get_record_keycode(record, false);
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return;
+#endif
     post_process_record_modules(keycode, record);
     post_process_record_kb(keycode, record);
 }
@@ -295,6 +322,9 @@ void post_process_record_quantum(keyrecord_t *record) {
  */
 bool process_record_quantum(keyrecord_t *record) {
     uint16_t keycode = get_record_keycode(record, true);
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return false;
+#endif
 
     // This is how you use actions here
     // if (keycode == QK_LEADER) {

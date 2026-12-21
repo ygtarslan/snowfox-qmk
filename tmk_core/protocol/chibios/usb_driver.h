@@ -167,7 +167,11 @@ typedef struct {
     usb_endpoint_config_t config;
     usbreqhandler_t       usb_requests_cb;
     bool                  timed_out;
-    usb_report_storage_t *report_storage;
+#ifdef USB_IN_TRACKED_TRANSFERS
+    uint16_t tx_epoch;
+    uint16_t tx_completed;
+#endif
+    USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage;
 } usb_endpoint_in_t;
 
 typedef struct {
@@ -189,6 +193,17 @@ void usb_endpoint_in_stop(usb_endpoint_in_t *endpoint);
 bool usb_endpoint_in_send(usb_endpoint_in_t *endpoint, const uint8_t *data, size_t size, sysinterval_t timeout, bool buffered);
 void usb_endpoint_in_flush(usb_endpoint_in_t *endpoint, bool padded);
 bool usb_endpoint_in_is_inactive(usb_endpoint_in_t *endpoint);
+
+#ifdef USB_IN_TRACKED_TRANSFERS
+typedef struct {
+    uint16_t epoch;
+    uint16_t completed;
+    bool active;
+} usb_in_progress_t;
+
+usb_in_progress_t usb_endpoint_in_progress(usb_endpoint_in_t *endpoint);
+bool usb_endpoint_in_try_send_tracked(usb_endpoint_in_t *endpoint, const uint8_t *data, size_t size, usb_in_progress_t before);
+#endif
 
 void usb_endpoint_in_suspend_cb(usb_endpoint_in_t *endpoint);
 void usb_endpoint_in_wakeup_cb(usb_endpoint_in_t *endpoint);

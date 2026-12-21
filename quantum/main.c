@@ -15,6 +15,9 @@
  */
 
 #include "keyboard.h"
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
 
 void platform_setup(void);
 
@@ -43,16 +46,36 @@ int main(void) {
     protocol_pre_init();
     keyboard_init();
     protocol_post_init();
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    eeprom_driver_startup_complete();
+#endif
 
     /* Main loop */
     while (true) {
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+        if (eeprom_driver_faulted()) {
+            eeprom_driver_recovery_task();
+            continue;
+        }
+#endif
         protocol_pre_task();
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+        if (eeprom_driver_faulted()) continue;
+#endif
         protocol_keyboard_task();
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+        if (eeprom_driver_faulted()) {
+            continue;
+        }
+#endif
         protocol_post_task();
 
 #ifdef RAW_ENABLE
         void raw_hid_task(void);
         raw_hid_task();
+#    ifdef EEPROM_DRIVER_FAULT_RECOVERY
+        if (eeprom_driver_faulted()) continue;
+#    endif
 #endif
 
 #ifdef PLOVER_HID_ENABLE

@@ -295,7 +295,14 @@ static inline bool rgb_matrix_check_finished_leds(uint8_t led_idx) {
 extern rgb_config_t rgb_matrix_config;
 
 extern uint32_t     g_rgb_timer;
+// Boards may opt in via RGB_MATRIX_LED_CONFIG_CONST (config.h) to place the
+// generated layout in read-only flash; the generator then emits a matching
+// weak const definition. Without the opt-in the extern stays mutable.
+#ifdef RGB_MATRIX_LED_CONFIG_CONST
+extern const led_config_t g_led_config;
+#else
 extern led_config_t g_led_config;
+#endif
 #ifdef RGB_MATRIX_KEYREACTIVE_ENABLED
 extern last_hit_t g_last_hit_tracker;
 #endif

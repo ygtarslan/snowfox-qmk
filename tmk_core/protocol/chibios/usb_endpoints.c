@@ -9,6 +9,63 @@
 #include "usb_endpoints.h"
 #include "report.h"
 
+// Every report entry stored by usb_endpoints_in must fit the configured
+// report-data capacity. Check every feature combination that can create a
+// report storage entry so an oversized board configuration fails to compile
+// rather than truncating reports at runtime. Boards using the default 64-byte
+// capacity keep their historical build path.
+#define USB_FS_REPORT_SIZE_FITS(_size, _name) \
+    _Static_assert((_size) <= USB_FS_REPORT_DATA_CAPACITY, _name " exceeds USB_FS_REPORT_DATA_CAPACITY")
+
+#if !defined(USB_FS_REPORT_DATA_CAPACITY_DEFAULT)
+#    if defined(SHARED_EP_ENABLE)
+#        if defined(KEYBOARD_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_keyboard_t), "report_keyboard_t");
+#        endif
+#        if defined(MOUSE_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_mouse_t), "report_mouse_t");
+#        endif
+#        if defined(EXTRAKEY_ENABLE)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_extra_t), "report_extra_t");
+#        endif
+#        if defined(PROGRAMMABLE_BUTTON_ENABLE)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_programmable_button_t), "report_programmable_button_t");
+#        endif
+#        if defined(NKRO_ENABLE)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_nkro_t), "report_nkro_t");
+#        endif
+#        if defined(JOYSTICK_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_joystick_t), "report_joystick_t");
+#        endif
+#        if defined(DIGITIZER_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_digitizer_t), "report_digitizer_t");
+#        endif
+#    endif
+
+#    if !defined(KEYBOARD_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_keyboard_t), "report_keyboard_t");
+#    endif
+#    if defined(MOUSE_ENABLE) && !defined(MOUSE_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_mouse_t), "report_mouse_t");
+#    endif
+#    if defined(JOYSTICK_ENABLE) && !defined(JOYSTICK_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_joystick_t), "report_joystick_t");
+#    endif
+#    if defined(DIGITIZER_ENABLE) && !defined(DIGITIZER_SHARED_EP)
+USB_FS_REPORT_SIZE_FITS(sizeof(report_digitizer_t), "report_digitizer_t");
+#    endif
+#    if defined(CONSOLE_ENABLE)
+USB_FS_REPORT_SIZE_FITS(CONSOLE_EPSIZE, "CONSOLE_EPSIZE");
+#    endif
+#    if defined(RAW_ENABLE)
+USB_FS_REPORT_SIZE_FITS(RAW_EPSIZE, "RAW_EPSIZE");
+#    endif
+#    if defined(PLOVER_HID_ENABLE)
+USB_FS_REPORT_SIZE_FITS(PLOVER_HID_EPSIZE, "PLOVER_HID_EPSIZE");
+USB_FS_REPORT_SIZE_FITS(sizeof(report_plover_hid_t), "report_plover_hid_t");
+#    endif
+#endif
+
 usb_endpoint_in_t usb_endpoints_in[USB_ENDPOINT_IN_COUNT] = {
 // clang-format off
 #if defined(SHARED_EP_ENABLE)
@@ -102,7 +159,11 @@ usb_endpoint_in_t usb_endpoints_in[USB_ENDPOINT_IN_COUNT] = {
 #endif
 };
 
+#if defined(USB_REPORT_METADATA_CONST)
+const usb_endpoint_in_lut_t usb_endpoint_interface_lut[TOTAL_INTERFACES] = {
+#else
 usb_endpoint_in_lut_t usb_endpoint_interface_lut[TOTAL_INTERFACES] = {
+#endif
 #if !defined(KEYBOARD_SHARED_EP)
     [KEYBOARD_INTERFACE] = USB_ENDPOINT_IN_KEYBOARD,
 #endif

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "reference": {
+    "firmware": "v0.9.8",
+    "revision": "09f1bf8ba6c4076e4a505d768b7475172343a361",
+    "recorded": "SNOWFOX.md, 'Firmware state verification on 2026-12-20'",
+    "note": "Both baselines were reproduced byte for byte from the recorded revision with the documented build recipe (VIA 52,200/57,344 B flash and 520 B RAM margin match the record; the default image reproduces archived hash bc9891...). The RAM margin is space outside static allocations and reserved stacks and says nothing about peak stack usage. Update this file manually only after a deliberate firmware change has been verified; check.py never regenerates it."
+  },
+  "targets": {
+    "kemove/snowfox/v1_5:default": {
+      "via": false,
+      "flash_limit": 57344,
+      "flash_baseline": 44372,
+      "ram_limit": 7648,
+      "ram_free_baseline": 1048,
+      "reference_sha256": "bc989110783c78e166be2bd986acf22d70c1182c20a25138de24ec0e6c33d302"
+    },
+    "kemove/snowfox/v1_5:via": {
+      "via": true,
+      "flash_limit": 57344,
+      "flash_baseline": 52200,
+      "ram_limit": 7648,
+      "ram_free_baseline": 520,
+      "reference_sha256": "539556186ff37b0ab79a96540b2d094efd800af4f66b0bb4dc575249fc63bbfc"
+    }
+  }
+}

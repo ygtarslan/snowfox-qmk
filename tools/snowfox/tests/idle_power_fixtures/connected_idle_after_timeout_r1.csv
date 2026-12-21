@@ -1,0 +1,95 @@
+# Synthetic Phase 12 fixture, not a physical measurement.
+# format: snowfox-idle-power-v1
+# window_id: connected-idle-after-timeout-r1
+# scenario: connected_idle_after_timeout
+# repeat: 1
+# target: via
+# firmware_version: 0.9.8
+# firmware_revision: 09f1bf8b
+# firmware_sha256: 539556186ff37b0ab79a96540b2d094efd800af4f66b0bb4dc575249fc63bbfc
+# host_state: synthetic macOS awake Bluetooth connected idle
+# connection: bluetooth
+# power_source: battery_only
+# measurement_point: battery_series
+# instrument: synthetic inline meter
+# resolution_value: 0.1
+# resolution_unit: mA
+# nominal_interval_s: 1
+# max_gap_s: 5
+# stabilization_s: 10
+# window_s: 60
+# battery_condition: synthetic fixture, battery only, gauge 8 bars
+# wake_latency_s: 0.41
+# notes: synthetic constant current fixture for tool tests
+t_s,current,unit
+0.000,11.8,mA
+1.000,11.8,mA
+2.000,11.8,mA
+3.000,11.8,mA
+4.000,11.8,mA
+5.000,11.8,mA
+6.000,11.8,mA
+7.000,11.8,mA
+8.000,11.8,mA
+9.000,11.8,mA
+10.000,11.8,mA
+11.000,11.8,mA
+12.000,11.8,mA
+13.000,11.8,mA
+14.000,11.8,mA
+15.000,11.8,mA
+16.000,11.8,mA
+17.000,11.8,mA
+18.000,11.8,mA
+19.000,11.8,mA
+20.000,11.8,mA
+21.000,11.8,mA
+22.000,11.8,mA
+23.000,11.8,mA
+24.000,11.8,mA
+25.000,11.8,mA
+26.000,11.8,mA
+27.000,11.8,mA
+28.000,11.8,mA
+29.000,11.8,mA
+30.000,11.8,mA
+31.000,11.8,mA
+32.000,11.8,mA
+33.000,11.8,mA
+34.000,11.8,mA
+35.000,11.8,mA
+36.000,11.8,mA
+37.000,11.8,mA
+38.000,11.8,mA
+39.000,11.8,mA
+40.000,11.8,mA
+41.000,11.8,mA
+42.000,11.8,mA
+43.000,11.8,mA
+44.000,11.8,mA
+45.000,11.8,mA
+46.000,11.8,mA
+47.000,11.8,mA
+48.000,11.8,mA
+49.000,11.8,mA
+50.000,11.8,mA
+51.000,11.8,mA
+52.000,11.8,mA
+53.000,11.8,mA
+54.000,11.8,mA
+55.000,11.8,mA
+56.000,11.8,mA
+57.000,11.8,mA
+58.000,11.8,mA
+59.000,11.8,mA
+60.000,11.8,mA
+61.000,11.8,mA
+62.000,11.8,mA
+63.000,11.8,mA
+64.000,11.8,mA
+65.000,11.8,mA
+66.000,11.8,mA
+67.000,11.8,mA
+68.000,11.8,mA
+69.000,11.8,mA
+70.000,11.8,mA

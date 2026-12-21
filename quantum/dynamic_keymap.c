@@ -22,6 +22,10 @@
 #include "keycodes.h"
 #include "nvm_dynamic_keymap.h"
 
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+#    include "eeprom_fault.h"
+#endif
+
 #ifdef ENCODER_ENABLE
 #    include "encoder.h"
 #else
@@ -127,6 +131,9 @@ typedef struct send_string_nvm_state_t {
 char send_string_get_next_nvm(void *arg) {
     send_string_nvm_state_t *state = (send_string_nvm_state_t *)arg;
     char                     ret   = dynamic_keymap_read_byte(state->offset);
+#ifdef EEPROM_DRIVER_FAULT_RECOVERY
+    if (eeprom_driver_faulted()) return '\0';
+#endif
     state->offset++;
     return ret;
 }

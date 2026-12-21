@@ -1132,4 +1132,17 @@ static void debug_waiting_buffer(void) {
     ac_dprintf("}\n");
 }
 
+/** \brief Reports whether a tap-hold decision or buffered key event is pending.
+ *
+ * Read-only introspection for boards that must not rewrite the keymap while a
+ * press/release is still unsettled: a pending tap or a buffered release is
+ * re-resolved against the live keymap when it is finally processed, so changing
+ * a layer mid-tap could alter the emitted action. Returns false when the tapping
+ * state machine is idle and the waiting buffer is empty. It does not modify any
+ * state and has no effect on targets that do not call it.
+ */
+bool action_tapping_is_pending(void) {
+    return IS_EVENT(tapping_key.event) || (waiting_buffer_head != waiting_buffer_tail);
+}
+
 #endif

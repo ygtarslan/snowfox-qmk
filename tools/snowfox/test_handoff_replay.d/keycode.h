@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Minimal HID usage/keycode values used by report.c and the handoff harness.
+#pragma once
+
+#define KC_NO 0x00
+#define KC_A 0x04
+#define KC_B 0x05
+#define KC_C 0x06
+#define KC_D 0x07
+#define KC_E 0x08
+#define KC_F 0x09
+#define KC_G 0x0A
+#define KC_H 0x0B
+#define KC_I 0x0C
+#define KC_J 0x0D
+#define KC_K 0x0E
+#define KC_L 0x0F
+#define KC_M 0x10
+#define KC_N 0x11
+#define KC_O 0x12
+#define KC_P 0x13
+#define KC_Q 0x14
+#define KC_R 0x15
+#define KC_S 0x16
+#define KC_T 0x17
+#define KC_U 0x18
+#define KC_V 0x19
+#define KC_W 0x1A
+#define KC_X 0x1B
+#define KC_Y 0x1C
+#define KC_Z 0x1D
+
+#define MOD_LCTL 0x01
+#define MOD_LSFT 0x02
+#define MOD_LALT 0x04
+#define MOD_LGUI 0x08
+#define MOD_RCTL 0x10
+#define MOD_RSFT 0x20
+#define MOD_RALT 0x40
+#define MOD_RGUI 0x80
+
+// Extra-key keycodes referenced by report.h inline helpers.
+#define KC_SYSTEM_POWER 0x00A5
+#define KC_SYSTEM_SLEEP 0x00A6
+#define KC_SYSTEM_WAKE 0x00A7
+#define KC_AUDIO_MUTE 0x00A8
+#define KC_AUDIO_VOL_UP 0x00A9
+#define KC_AUDIO_VOL_DOWN 0x00AA
+#define KC_MEDIA_NEXT_TRACK 0x00AB
+#define KC_MEDIA_PREV_TRACK 0x00AC
+#define KC_MEDIA_STOP 0x00AD
+#define KC_MEDIA_PLAY_PAUSE 0x00AE
+#define KC_MEDIA_SELECT 0x00AF
+#define KC_MEDIA_EJECT 0x00B0
+#define KC_MAIL 0x00B1
+#define KC_CALCULATOR 0x00B2
+#define KC_MY_COMPUTER 0x00B3
+#define KC_WWW_SEARCH 0x00B4
+#define KC_WWW_HOME 0x00B5
+#define KC_WWW_BACK 0x00B6
+#define KC_WWW_FORWARD 0x00B7
+#define KC_WWW_STOP 0x00B8
+#define KC_WWW_REFRESH 0x00B9
+#define KC_WWW_FAVORITES 0x00BA
+#define KC_MEDIA_FAST_FORWARD 0x00BB
+#define KC_MEDIA_REWIND 0x00BC
+#define KC_BRIGHTNESS_UP 0x00BD
+#define KC_BRIGHTNESS_DOWN 0x00BE
+#define KC_CONTROL_PANEL 0x00BF
+#define KC_ASSISTANT 0x00C0
+#define KC_MISSION_CONTROL 0x00C1
+#define KC_LAUNCHPAD 0x00C2

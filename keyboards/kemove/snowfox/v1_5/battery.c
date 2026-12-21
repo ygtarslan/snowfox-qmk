@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "quantum.h"
 #include "battery.h"
+#include "battery_dimming.h"
 #include "snowfox.h"
 #include "usb_util.h"
 #ifdef RGB_MATRIX_ENABLE
@@ -65,8 +66,17 @@ static uint8_t gauge_level;
 static bool gauge_held;
 static bool gauge_requires_fn;
 static bool gauge_wired;
+// Set when every batch of an attempt failed; cleared by a new estimate or transport.
+static bool gauge_unavailable;
 #ifdef RGB_MATRIX_ENABLE
 static snowfox_battery_warning_t warning;
+#    if SNOWFOX_LOW_BATTERY_DIMMING
+static snowfox_battery_dimming_t dimming;
+
+uint8_t snowfox_battery_dimming_cap(void) {
+    return snowfox_battery_dimming_cap_for_level(dimming.level);
+}
+#    endif
 
 int16_t snowfox_battery_warning(bool allowed) {
     return snowfox_battery_warning_frame(&warning, timer_read32(), allowed && !gauge_wired && !gauge_held && !usb_connected_state());
@@ -185,6 +195,18 @@ uint8_t snowfox_battery_level(void) {
     return gauge_level;
 }
 
+snowfox_gauge_status_t snowfox_battery_gauge_status(void) {
+    if (!gauge_held) {
+        return SNOWFOX_GAUGE_STATUS_OFF;
+    }
+    if (gauge_level != SNOWFOX_BATTERY_HIDDEN) {
+        return SNOWFOX_GAUGE_STATUS_LEVEL;
+    }
+    // Uninitialized, settling and sampling are all a measurement in progress.
+    // A later retry after failed batches stays NONE until a median exists.
+    return gauge_unavailable ? SNOWFOX_GAUGE_STATUS_NONE : SNOWFOX_GAUGE_STATUS_PENDING;
+}
+
 bool snowfox_battery_gliding(void) {
     return gauge_wired && !wired_plateau.full;
 }
@@ -199,8 +221,12 @@ void snowfox_battery_task(void) {
 #ifdef RGB_MATRIX_ENABLE
         snowfox_battery_warning_reset(&warning);
 #endif
+#if defined(RGB_MATRIX_ENABLE) && SNOWFOX_LOW_BATTERY_DIMMING
+        snowfox_battery_dimming_reset(&dimming);
+#endif
         gauge_level = SNOWFOX_BATTERY_HIDDEN;
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
+        gauge_unavailable = false;
         gauge_wired = wired;
         gauge_sampling = GAUGE_SETTLING;
         gauge_sampled_at = timer_read32();
@@ -237,20 +263,33 @@ void snowfox_battery_task(void) {
         const uint16_t a = gauge_samples[0], b = gauge_samples[1], c = gauge_samples[2];
         const uint16_t median = a + b + c - MIN(a, MIN(b, c)) - MAX(a, MAX(b, c));
         gauge_cached_level = battery_level_with_hysteresis(median, wired, gauge_cached_level);
+        gauge_unavailable = false;
         if (wired) {
             update_wired_plateau(median, gauge_cached_level);
         }
 #ifdef RGB_MATRIX_ENABLE
         else {
             snowfox_battery_warning_observe(&warning, gauge_cached_level);
+#    if SNOWFOX_LOW_BATTERY_DIMMING
+            snowfox_battery_dimming_observe(&dimming, gauge_cached_level);
+#    endif
         }
 #endif
         gauge_sampling = GAUGE_REFRESH_WAIT;
+        if (gauge_held) {
+            // Hand the new estimate to a waiting request in the same pass, so
+            // no stale placeholder frame separates it from the bars.
+            gauge_level = gauge_cached_level;
+        }
     } else if (++gauge_attempts == BATTERY_MAX_BATCHES) {
         wired_plateau = (wired_plateau_t){0};
         gauge_cached_level = SNOWFOX_BATTERY_HIDDEN;
+        gauge_unavailable = true;
 #ifdef RGB_MATRIX_ENABLE
         snowfox_battery_warning_observe(&warning, SNOWFOX_BATTERY_HIDDEN);
+#    if SNOWFOX_LOW_BATTERY_DIMMING
+        snowfox_battery_dimming_observe(&dimming, SNOWFOX_BATTERY_HIDDEN);
+#    endif
 #endif
         gauge_sampling = GAUGE_REFRESH_WAIT;
     }

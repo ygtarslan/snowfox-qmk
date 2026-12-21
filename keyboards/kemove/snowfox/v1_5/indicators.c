@@ -236,6 +236,13 @@ static bool show_profile(bool usb_sleep, bool other_cue_visible) {
 }
 
 #ifdef BLUETOOTH_ENABLE
+enum { RADIO_ATTENTION_MS = 10000 };
+
+// Someone is at the keyboard: Fn held or a key within the last 10 s.
+static bool radio_attended(bool fn) {
+    return fn || last_matrix_activity_elapsed() < RADIO_ATTENTION_MS;
+}
+
 static uint8_t radio_breath_level(uint32_t elapsed, uint16_t fade_ms) {
     enum { PEAK_MS = 48, DARK_MS = 32 };
     const uint16_t falling_at = fade_ms + PEAK_MS;
@@ -253,7 +260,8 @@ static uint8_t radio_breath_level(uint32_t elapsed, uint16_t fade_ms) {
     return 0;
 }
 
-static bool show_radio(snowfox_radio_light_t signal) {
+// sleep_edge ends a release at once when the drivers have just been turned off.
+static bool show_radio(snowfox_radio_light_t signal, bool sleep_edge) {
     enum { FRAME_MS = 12, GREEN_RISE_MS = 220 };
     static snowfox_radio_light_t previous_signal;
     static uint8_t previous_slot;
@@ -267,15 +275,20 @@ static bool show_radio(snowfox_radio_light_t signal) {
         rising_connected = signal == RADIO_LIGHT_CONNECTED && slot == previous_slot &&
                            (previous_signal == RADIO_LIGHT_CONNECTING || previous_signal == RADIO_LIGHT_PAIRING);
         transition_from = displayed_color;
-        releasing = signal == RADIO_LIGHT_OFF && slot == previous_slot &&
-                    (previous_signal == RADIO_LIGHT_CONNECTED || previous_signal == RADIO_LIGHT_DISCONNECTED);
+        // Every cue on the same slot, including red and the breaths, fades from
+        // its displayed colour. A cue that ends in a dark trough has nothing to
+        // fade, so it starts the base return at once.
+        releasing = signal == RADIO_LIGHT_OFF && slot == previous_slot && previous_signal != RADIO_LIGHT_OFF;
         previous_signal = signal;
         previous_slot = slot;
         started = timer_read32();
+        if (releasing && !transition_from.r && !transition_from.g && !transition_from.b) {
+            started -= INDICATOR_FADE_MS;
+        }
         last_frame = timer_read() - FRAME_MS;
     }
     const uint32_t elapsed = timer_elapsed32(started);
-    if (signal == RADIO_LIGHT_OFF && (!releasing || elapsed >= RELEASE_MS)) {
+    if (signal == RADIO_LIGHT_OFF && (!releasing || sleep_edge || elapsed >= RELEASE_MS)) {
         releasing = false;
         snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_RADIO, NO_LED, 0, 0, 0);
         return false;
@@ -323,7 +336,8 @@ static bool show_radio(snowfox_radio_light_t signal) {
 }
 #endif
 
-static bool show_battery(void) {
+// Returns whether any gauge cue owns the number row; *bars reports the estimate itself.
+static bool show_battery(bool *bars) {
     enum {
         PAUSE_MS = 140,
         FRAME_MS = 16,
@@ -331,15 +345,46 @@ static bool show_battery(void) {
         KEY_WIDTH = 256,
         ENTRY_WIDTH = 3 * KEY_WIDTH / 2,
         EXIT_WIDTH = 5 * KEY_WIDTH / 2,
+        PLACEHOLDER_PEAK = 40,
+        PLACEHOLDER_HALF_MS = 360,
     };
     static uint8_t displayed_level;
+    static snowfox_gauge_status_t displayed_status;
     static bool was_gliding;
     static uint32_t started;
     static uint16_t last_frame;
+    const snowfox_gauge_status_t status = snowfox_battery_gauge_status();
     const uint8_t level = snowfox_battery_level();
     const bool gliding = snowfox_battery_gliding() && level != SNOWFOX_BATTERY_HIDDEN;
 
-    const bool changed = level != displayed_level || gliding != was_gliding;
+    const bool changed = status != displayed_status || level != displayed_level || gliding != was_gliding;
+    displayed_status = status;
+    *bars = level != SNOWFOX_BATTERY_HIDDEN;
+    if (status == SNOWFOX_GAUGE_STATUS_PENDING || status == SNOWFOX_GAUGE_STATUS_NONE) {
+        // A dim neutral white on physical 1 (and 0 when no reading exists), never a bar colour.
+        // The pending breath starts at its peak so the first serviced frame is visible.
+        if (changed) {
+            started = timer_read32();
+        } else if (status == SNOWFOX_GAUGE_STATUS_NONE || timer_elapsed(last_frame) < FRAME_MS) {
+            return true;
+        }
+        last_frame = timer_read();
+        uint8_t white = PLACEHOLDER_PEAK;
+        if (status == SNOWFOX_GAUGE_STATUS_PENDING) {
+            const uint16_t phase = timer_elapsed32(started) % (2 * PLACEHOLDER_HALF_MS);
+            const uint16_t from_peak = phase <= PLACEHOLDER_HALF_MS ? PLACEHOLDER_HALF_MS - phase : phase - PLACEHOLDER_HALF_MS;
+            white = interpolate(0, PLACEHOLDER_PEAK, snowfox_lighting_ease((uint32_t)from_peak * UINT8_MAX / PLACEHOLDER_HALF_MS));
+        }
+        const uint8_t first_digit_led = g_led_config.matrix_co[0][1];
+        for (uint8_t i = 0; i < SNOWFOX_BATTERY_SEGMENTS; ++i) {
+            const bool shown = i == 0 || (i == SNOWFOX_BATTERY_SEGMENTS - 1 && status == SNOWFOX_GAUGE_STATUS_NONE);
+            const uint8_t value = shown ? white : 0;
+            snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_BATTERY + i, shown ? first_digit_led + i : NO_LED, value, value, value);
+        }
+        displayed_level = SNOWFOX_BATTERY_HIDDEN;
+        was_gliding = false;
+        return true;
+    }
     if (changed || (gliding && timer_elapsed(last_frame) >= FRAME_MS)) {
         if (changed) {
             started = timer_read32();
@@ -369,6 +414,51 @@ static bool show_battery(void) {
         was_gliding = gliding;
     }
     return level != SNOWFOX_BATTERY_HIDDEN;
+}
+
+// Low-battery advisory on physical 1. The base eases out over 120 ms under the
+// rising red, the unchanged pulse follows, and after a pulse that ends dark the
+// live base eases back over 220 ms. A priority cue, sleep or RGB off ends the
+// return at once; an interruption mid-pulse clears at once as before.
+enum { LOW_BATTERY_IDLE, LOW_BATTERY_SHOWN, LOW_BATTERY_RETURNING };
+// Every span measured here is under 1.2 s, so a 16-bit stamp is wrap-safe.
+static struct {
+    uint16_t started;
+    uint8_t red, phase;
+} low_battery_cue;
+
+static bool show_low_battery(int16_t warning, bool base_lit, bool return_allowed) {
+    enum { LEAD_IN_MS = 120, RETURN_MS = 220 };
+    const uint8_t led = g_led_config.matrix_co[0][1];
+    if (warning >= 0) {
+        if (low_battery_cue.phase != LOW_BATTERY_SHOWN) {
+            low_battery_cue.phase = LOW_BATTERY_SHOWN;
+            low_battery_cue.started = timer_read();
+        }
+        const uint16_t elapsed = timer_elapsed(low_battery_cue.started);
+        low_battery_cue.red = snowfox_lighting_ease((uint8_t)warning) / 2;
+        snowfox_lighting_set_indicator_background(SNOWFOX_INDICATOR_LOW_BATTERY,
+            base_lit && elapsed < LEAD_IN_MS ? UINT8_MAX - snowfox_lighting_ease(elapsed * UINT8_MAX / LEAD_IN_MS) : 0);
+        snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_LOW_BATTERY, led, low_battery_cue.red, 0, 0);
+        return true;
+    }
+    if (low_battery_cue.phase == LOW_BATTERY_SHOWN) {
+        low_battery_cue.phase = !low_battery_cue.red && return_allowed ? LOW_BATTERY_RETURNING : LOW_BATTERY_IDLE;
+        low_battery_cue.started = timer_read();
+    }
+    if (low_battery_cue.phase == LOW_BATTERY_RETURNING) {
+        const uint16_t elapsed = timer_elapsed(low_battery_cue.started);
+        if (return_allowed && elapsed < RETURN_MS) {
+            snowfox_lighting_set_indicator_background(SNOWFOX_INDICATOR_LOW_BATTERY,
+                snowfox_lighting_ease(elapsed * UINT8_MAX / RETURN_MS));
+            snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_LOW_BATTERY, led, 0, 0, 0);
+            return true;
+        }
+        low_battery_cue.phase = LOW_BATTERY_IDLE;
+    }
+    snowfox_lighting_set_indicator_background(SNOWFOX_INDICATOR_LOW_BATTERY, 0);
+    snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_LOW_BATTERY, NO_LED, 0, 0, 0);
+    return false;
 }
 
 bool snowfox_usb_host_traffic(void) {
@@ -425,11 +515,19 @@ void snowfox_lighting_task(void) {
     bool switching_host = false;
 #ifdef BLUETOOTH_ENABLE
     static bool was_usb_sleeping;
-    const snowfox_radio_light_t signal = snowfox_radio_light(layer_state_is(SNOWFOX_FN));
-    radio_visible = show_radio(signal);
+    const bool fn = layer_state_is(SNOWFOX_FN);
+    snowfox_radio_light_t signal = snowfox_radio_light(fn);
+    // An automatic reconnect and its outcome stay dark unless someone is at the
+    // keyboard: Fn held or a key within the last 10 s. User requests keep their
+    // feedback through the full timeout. Radio behaviour itself is unchanged.
+    if (!radio_attended(fn) && snowfox_radio_light_automatic()) {
+        signal = RADIO_LIGHT_OFF;
+    }
     switching_host = snowfox_radio_switching_host();
     // Keep the base effect running between Bluetooth links during a deliberate host switch.
     usb_sleep = !switching_host && snowfox_radio_usb_suspended();
+    const bool sleep_edge = usb_sleep && !was_usb_sleeping;
+    radio_visible = show_radio(signal, sleep_edge || suspended);
     if (usb_sleep != was_usb_sleeping) {
         was_usb_sleeping = usb_sleep;
         if (usb_sleep) {
@@ -442,19 +540,23 @@ void snowfox_lighting_task(void) {
                                        host_keyboard_led_state().caps_lock, suspended || usb_sleep);
     const bool f_row_visible = show_lock(SNOWFOX_INDICATOR_F_ROW, g_led_config.matrix_co[6][7],
                                         layer_state_is(SNOWFOX_F_ROW), suspended || usb_sleep);
-    const bool battery_visible = show_battery();
+    bool battery_bars;
+    const bool battery_visible = show_battery(&battery_bars);
     const bool sweep_frame = update_usb_plug_sweep(suspended || usb_sleep);
-    const bool profile_visible = show_profile(usb_sleep, battery_visible || usb_sweep_playing);
+    // Only the estimate itself cancels the layout breath; a placeholder on physical 1 coexists.
+    const bool profile_visible = show_profile(usb_sleep, battery_bars || usb_sweep_playing);
     const bool rgb_sleep = usb_sleep || (!switching_host && battery_backlight_idle());
     // Recent physical activity only; do not wake the LEDs just to warn an
     // unattended keyboard. The gauge and existing connection cues have priority.
     const int16_t warning = snowfox_battery_warning(!suspended && !rgb_sleep && !switching_host &&
         !radio_visible && !battery_visible && !profile_visible && !usb_sweep_playing &&
         !layer_state_is(SNOWFOX_FN) && last_matrix_activity_elapsed() < 10000);
-    const bool warning_visible = warning >= 0;
-    const uint8_t warning_red = warning_visible ? snowfox_lighting_ease((uint8_t)warning) / 2 : 0;
-    snowfox_lighting_set_indicator(SNOWFOX_INDICATOR_LOW_BATTERY,
-        warning_visible ? g_led_config.matrix_co[0][1] : NO_LED, warning_red, 0, 0);
+    // The base return only exists over a lit, awake base and yields to every
+    // cue that outranks the advisory.
+    // With RGB off the frames, flushes and release stay exactly as before.
+    const bool base_lit = rgb_matrix_is_enabled() && !rgb_sleep;
+    const bool warning_visible = show_low_battery(warning, base_lit, base_lit && !suspended && !switching_host &&
+        !radio_visible && !battery_visible && !profile_visible && !usb_sweep_playing);
     if (!suspended && rgb_sleep != rgb_matrix_get_suspend_state()) {
         rgb_matrix_set_suspend_state(rgb_sleep);
     }
@@ -467,7 +569,8 @@ void snowfox_lighting_task(void) {
         if (sweep_frame || timer_elapsed(last_indicator) >= 16) {
             const bool showing = radio_visible || caps_visible || f_row_visible || battery_visible || profile_visible || warning_visible;
             last_indicator = timer_read();
-            if (sweep_frame || showing || drew_indicator) {
+            const bool pending = snowfox_lighting_flush_pending();
+            if (sweep_frame || showing != drew_indicator || (showing && pending)) {
                 rgb_matrix_set_color_all(0, 0, 0);
                 rgb_matrix_update_pwm_buffers();
             }

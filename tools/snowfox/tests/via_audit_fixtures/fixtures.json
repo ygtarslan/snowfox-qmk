@@ -1,0 +1,239 @@
+{
+  "description": "Synthetic legacy migration and custom-binding fixtures for Phase 15 VIA audit. No device data.",
+  "matrix": {
+    "rows": 8,
+    "cols": 9,
+    "layers": 4
+  },
+  "custom_codes": {
+    "SNOWFOX_BT_1": 32256,
+    "SNOWFOX_BT_2": 32257,
+    "SNOWFOX_BT_3": 32258,
+    "SNOWFOX_RESET": 32259,
+    "SNOWFOX_BT_LINK": 32260,
+    "SNOWFOX_BATTERY": 32261,
+    "SNOWFOX_SCREENSHOT": 32262,
+    "SNOWFOX_PROFILE_MAC": 32263,
+    "SNOWFOX_PROFILE_WINDOWS": 32264,
+    "SNOWFOX_F_ROW_LOCK": 32265,
+    "SNOWFOX_UPDATE": 32266
+  },
+  "legacy_keymap_file": "legacy_keymap_v0_3_4.hex",
+  "custom_bindings_file": "custom_bindings.hex",
+  "legacy_migration": {
+    "name": "v0.3.4-like legacy layers to rotated profiles with zero raw defaults",
+    "kb_in": 0,
+    "user_in": 4294967295,
+    "via_valid": true,
+    "expect": {
+      "kb": 1397116968,
+      "user": 4294967295,
+      "default_layer": 1,
+      "cells": [
+        [
+          0,
+          0,
+          0,
+          4,
+          "custom base preserved in Windows layer"
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          "old_base default replaced from Windows raw default"
+        ],
+        [
+          0,
+          0,
+          2,
+          0,
+          "old_base default replaced from Windows raw default"
+        ],
+        [
+          1,
+          0,
+          0,
+          4,
+          "custom base inherited into Mac layer"
+        ],
+        [
+          1,
+          0,
+          1,
+          67,
+          "old spare custom moved to Mac layer"
+        ],
+        [
+          1,
+          0,
+          2,
+          0,
+          "transparent spare with default base uses Mac raw default"
+        ],
+        [
+          2,
+          0,
+          0,
+          1,
+          "old F-row transparent layer moves into F-row slot"
+        ],
+        [
+          3,
+          0,
+          4,
+          32262,
+          "custom keycode preserved in Fn layer"
+        ],
+        [
+          3,
+          1,
+          1,
+          0,
+          "earlier-transparent legacy default updated then raw default"
+        ],
+        [
+          3,
+          1,
+          4,
+          5,
+          "customized Fn cell preserved"
+        ],
+        [
+          3,
+          2,
+          3,
+          32257,
+          "custom Bluetooth keycode preserved"
+        ],
+        [
+          3,
+          3,
+          5,
+          0,
+          "legacy Fn V default updated then raw default"
+        ]
+      ]
+    }
+  },
+  "custom_bindings": {
+    "name": "all 11 Snowfox keycodes present during label migration",
+    "kb_in": 1397116968,
+    "user_in": 1397096448,
+    "via_valid": true,
+    "expect": {
+      "kb": 1397116968,
+      "user": 1397097728,
+      "default_layer": 0,
+      "unchanged_keymap": true,
+      "custom_cells": [
+        [
+          3,
+          0,
+          0,
+          32256
+        ],
+        [
+          3,
+          0,
+          1,
+          32257
+        ],
+        [
+          3,
+          0,
+          2,
+          32258
+        ],
+        [
+          3,
+          0,
+          3,
+          32259
+        ],
+        [
+          3,
+          0,
+          4,
+          32260
+        ],
+        [
+          3,
+          0,
+          5,
+          32261
+        ],
+        [
+          3,
+          0,
+          6,
+          32262
+        ],
+        [
+          3,
+          0,
+          7,
+          32263
+        ],
+        [
+          3,
+          0,
+          8,
+          32264
+        ],
+        [
+          3,
+          1,
+          1,
+          32265
+        ],
+        [
+          3,
+          1,
+          2,
+          32266
+        ]
+      ]
+    }
+  },
+  "eeprom_layout": {
+    "physical_base": "0x800",
+    "logical_size": 1984,
+    "physical_end": "0xFBF",
+    "reserved_tail": [
+      "0xFC0",
+      "0xFFF"
+    ],
+    "core_offsets": {
+      "magic": 0,
+      "debug": 2,
+      "default_layer": 3,
+      "keymap": 4,
+      "backlight": 6,
+      "audio": 7,
+      "rgblight": 8,
+      "unicode": 12,
+      "steno": 13,
+      "handedness": 14,
+      "keyboard": 15,
+      "user": 19,
+      "rgb_matrix": 23,
+      "haptic": 31,
+      "rgblight_ext": 35,
+      "connection": 36,
+      "size": 37
+    },
+    "via": {
+      "magic": 37,
+      "magic_size": 3,
+      "layout_options": 40,
+      "layout_options_size": 1,
+      "custom_config_size": 0,
+      "dynamic_keymap": 41,
+      "dynamic_keymap_bytes": 576,
+      "macro": 617,
+      "macro_bytes": 1367
+    }
+  }
+}

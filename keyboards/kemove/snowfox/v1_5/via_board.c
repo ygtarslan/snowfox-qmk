@@ -4,6 +4,7 @@
 #include "dynamic_keymap.h"
 #include "keymap_introspection.h"
 #include "snowfox.h"
+#include "fn_presets.h"
 
 #ifdef NKRO_ENABLE
 #    include "process_magic.h"
@@ -24,6 +25,9 @@ enum {
     HOST_PROFILE_USB = 0x36, // USB and Bluetooth slots 1–3 are consecutive.
     USB_ROLLOVER = 0x3A,
     RGB_IDLE_TIMEOUT = 0x41,
+    FN_LAYOUT_STATUS = 0x42,
+    FN_APPLY_CLASSIC = 0x43,
+    FN_APPLY_ENHANCED = 0x44,
 };
 
 #define FN_MIGRATION_KEEP_F_ROW 0x53464D00u
@@ -291,15 +295,29 @@ static void migrate_via_labels(void) {
     eeconfig_update_user(base | (LABELS_READY << SNOWFOX_LABEL_MIGRATION_SHIFT));
 }
 
+// Set only when via_init_kb positively identifies virgin storage (invalid VIA
+// signature AND every settings byte verified erased with successful reads).
+// Consumed once by eeconfig_init_kb after QMK has seeded the compiled defaults.
+// A valid signature, recoverable data, a failed read or an interrupted migration
+// never sets it, so no saved Fn layout is ever auto-replaced.
+static bool fresh_install_pending;
+
 void via_init_kb(void) {
     uint32_t settings = eeconfig_read_kb();
     if (!via_eeprom_is_valid()) {
-        // VIA initializes the new defaults after this hook.
+        // VIA initializes the new defaults after this hook. Detect fresh storage
+        // here, before QMK seeds/erases anything. Note: eeconfig_disable() writes
+        // EECONFIG_MAGIC_NUMBER_OFF (0xFFFF, the erased value), so a completed
+        // factory reset is byte-identical to virgin storage; both are empty and
+        // both safely receive the Classic factory default. Recoverable data or a
+        // failed read is not erased, so it is preserved (no preset).
+        fresh_install_pending = snowfox_eeprom_settings_erased();
         const uint32_t selection = snowfox_settings_valid(settings) ?
             settings & SNOWFOX_RADIO_SELECTION_BITS : 0;
         eeconfig_update_kb(SNOWFOX_RADIO_SETTINGS | selection | SNOWFOX_GAUGE_READY | SNOWFOX_PROFILE_READY);
         return;
     }
+    fresh_install_pending = false;
     if ((settings & PROFILE_JOURNAL_TAG_MASK) == PROFILE_JOURNAL_TAG) {
         migrate_profiles(settings);
         return;
@@ -319,6 +337,43 @@ void via_init_kb(void) {
 void eeconfig_init_kb(void) {
     eeconfig_update_kb(SNOWFOX_RADIO_SETTINGS | SNOWFOX_GAUGE_READY | SNOWFOX_PROFILE_READY);
     eeconfig_update_user(SNOWFOX_VIA_SETTINGS | (LABELS_READY << SNOWFOX_LABEL_MIGRATION_SHIFT));
+    if (fresh_install_pending) {
+        // QMK has already seeded the compiled (Enhanced) defaults. On positively
+        // verified fresh storage only, replace the Fn layer with Classic once.
+        fresh_install_pending = false;
+        snowfox_fn_preset_install_fresh();
+    }
+}
+
+// An explicit Classic/Enhanced apply rewrites the live Fn layer. This build has
+// no KEYCODE_CACHE_ENABLE, so a held key's release re-reads the live keycode at
+// the layer cached on press (action_layer.c store_or_get_action), and a pending
+// tap-hold decision or buffered press/release is re-resolved against the live
+// keymap when it finally settles (action_tapping.c / get_event_keycode). If any
+// of that input is outstanding, rewriting Fn cells could change a held key's
+// release action and strand a modifier. The debounced matrix proves which
+// switches are physically held (any layer, including transparent fallbacks);
+// the tapping state proves whether an event is still unsettled even with the
+// matrix clear; the emitted/one-shot modifier state proves a modifier is still
+// logically held. Only when all are clear is the rewrite safe. This check is
+// read-only: it never clears the keyboard, drops reports, or queues an apply.
+static bool fn_preset_input_clear(void) {
+    for (uint8_t row = 0; row < MATRIX_ROWS; ++row) {
+        for (uint8_t col = 0; col < MATRIX_COLS; ++col) {
+            if (matrix_is_on(row, col)) {
+                return false;
+            }
+        }
+    }
+#ifndef NO_ACTION_TAPPING
+    if (action_tapping_is_pending()) {
+        return false;
+    }
+#endif
+    if (get_mods() | get_weak_mods() | get_oneshot_mods() | get_oneshot_locked_mods()) {
+        return false;
+    }
+    return true;
 }
 
 void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
@@ -326,6 +381,51 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
         return;
     }
     if (length < 4 || data[1] != id_custom_channel) {
+        data[0] = id_unhandled;
+        return;
+    }
+
+    // Fn layout: a read-only status plus two explicit apply actions. GET, SAVE,
+    // a zero SET (cancel) and any malformed/unsupported request never write.
+    if (data[2] == FN_LAYOUT_STATUS) {
+        if (data[0] == id_custom_get_value) {
+            const uint8_t preset = snowfox_fn_preset_current();
+            const char *name = preset == SNOWFOX_FN_CLASSIC ? "Classic" :
+                               preset == SNOWFOX_FN_ENHANCED ? "Enhanced" : "Custom";
+            const size_t count = MIN(strlen(name), length - 4u);
+            memcpy(data + 3, name, count);
+            data[3 + count] = '\0';
+            return;
+        }
+        data[0] = id_unhandled;
+        return;
+    }
+    if (data[2] == FN_APPLY_CLASSIC || data[2] == FN_APPLY_ENHANCED) {
+        if (data[0] == id_custom_get_value) {
+            data[3] = 0;
+            return;
+        }
+        if (data[0] == id_custom_set_value) {
+            if (data[3] == 0) {
+                return; // explicit cancel / no-op
+            }
+            if (!fn_preset_input_clear()) {
+                // Held key or unsettled tap/release: reject before the first
+                // write so no release action can change. The host may retry the
+                // same explicit SET once input is clear. Nothing is cleared and
+                // no apply is queued.
+                data[0] = id_unhandled;
+                return;
+            }
+            const uint8_t preset = data[2] == FN_APPLY_CLASSIC ? SNOWFOX_FN_CLASSIC : SNOWFOX_FN_ENHANCED;
+            if (!snowfox_fn_preset_apply(preset)) {
+                data[0] = id_unhandled;
+            }
+            return;
+        }
+        if (data[0] == id_custom_save) {
+            return; // apply already persisted; SAVE must not re-apply
+        }
         data[0] = id_unhandled;
         return;
     }

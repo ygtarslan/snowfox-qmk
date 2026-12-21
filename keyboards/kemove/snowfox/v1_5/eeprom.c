@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "eeprom_driver.h"
+#include "eeprom_fault.h"
+#include "bootloader.h"
 #include "util.h"
 
 enum {
@@ -17,7 +19,18 @@ _Static_assert(EEPROM_BASE + EEPROM_SIZE <= 4096 - 64, "Settings must stay out o
 
 typedef void (*iap_fn_t)(uint32_t *, uint32_t *);
 
-static bool eeprom_transfer(uint32_t command, size_t offset, void *ram, size_t length) {
+static bool eeprom_fault;
+static bool startup_complete;
+
+bool eeprom_driver_faulted(void) {
+    return eeprom_fault;
+}
+
+void eeprom_driver_startup_complete(void) {
+    startup_complete = true;
+}
+
+static bool eeprom_transfer_once(uint32_t command, size_t offset, void *ram, size_t length) {
     uint32_t arguments[5] = {command, EEPROM_BASE + offset, (uintptr_t)ram, length, CPU_CLOCK / 1000u};
     uint32_t result[4] = {0};
 
@@ -29,6 +42,26 @@ static bool eeprom_transfer(uint32_t command, size_t offset, void *ram, size_t l
     return result[0] == 0;
 }
 
+static bool eeprom_transfer(uint32_t command, size_t offset, void *ram, size_t length) {
+    if (eeprom_fault) {
+        return false;
+    }
+    if (eeprom_transfer_once(command, offset, ram, length)) {
+        return true;
+    }
+    if (command == IAP_READ_EEPROM && eeprom_transfer_once(command, offset, ram, length)) {
+        return true;
+    }
+
+    eeprom_fault = true;
+    if (!startup_complete) {
+        // Stop initialization before an unknown byte can select VIA/QMK reset.
+        // The board's bootloader request uses retained RAM, never EEPROM.
+        bootloader_jump();
+    }
+    return false;
+}
+
 void eeprom_driver_init(void) {}
 
 void eeprom_driver_erase(void) {
@@ -37,14 +70,36 @@ void eeprom_driver_erase(void) {
     memset(erased, 0xFF, sizeof(erased));
 
     for (size_t offset = 0; offset < EEPROM_SIZE; offset += EEPROM_PAGE_BYTES) {
-        if (eeprom_transfer(IAP_READ_EEPROM, offset, previous, sizeof(previous)) &&
-            memcmp(previous, erased, sizeof(erased)) == 0) {
+        if (!eeprom_transfer(IAP_READ_EEPROM, offset, previous, sizeof(previous))) {
+            return;
+        }
+        if (memcmp(previous, erased, sizeof(erased)) == 0) {
             continue;
         }
         if (!eeprom_transfer(IAP_WRITE_EEPROM, offset, erased, sizeof(erased))) {
             return;
         }
     }
+}
+
+// True only when the whole settings region reads as erased (0xFF) and every
+// IAP read succeeds. eeprom_read_block() masks a failed read as 0xFF, so this
+// checked variant is required to tell virgin storage apart from a read error.
+// Read-only; used once on the invalid-signature boot path to identify fresh
+// storage before any preset is installed.
+bool snowfox_eeprom_settings_erased(void) {
+    _Alignas(4) uint8_t page[EEPROM_PAGE_BYTES];
+    for (size_t offset = 0; offset < EEPROM_SIZE; offset += EEPROM_PAGE_BYTES) {
+        if (!eeprom_transfer(IAP_READ_EEPROM, offset, page, sizeof(page))) {
+            return false;
+        }
+        for (size_t i = 0; i < sizeof(page); ++i) {
+            if (page[i] != 0xFF) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void eeprom_read_block(void *destination, const void *address, size_t length) {
@@ -56,6 +111,8 @@ void eeprom_read_block(void *destination, const void *address, size_t length) {
     while (length && offset < EEPROM_SIZE) {
         size_t count = MIN(length, EEPROM_PAGE_BYTES - offset % EEPROM_PAGE_BYTES);
         if (!eeprom_transfer(IAP_READ_EEPROM, offset, scratch, count)) {
+            // Discard the prefix if a later page failed.
+            memset(destination, 0xFF, (size_t)(output - (uint8_t *)destination) + length);
             return;
         }
         memcpy(output, scratch, count);

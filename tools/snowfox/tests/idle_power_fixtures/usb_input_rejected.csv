@@ -1,0 +1,94 @@
+# Synthetic rejected USB-input fixture, not a physical measurement.
+# format: snowfox-idle-power-v1
+# window_id: usb-input-rejected
+# scenario: connected_idle_after_timeout
+# repeat: 1
+# target: via
+# firmware_version: 0.9.8
+# firmware_revision: 09f1bf8b
+# firmware_sha256: 539556186ff37b0ab79a96540b2d094efd800af4f66b0bb4dc575249fc63bbfc
+# host_state: synthetic USB host awake
+# connection: bluetooth
+# power_source: usb_attached
+# measurement_point: usb_input
+# instrument: synthetic USB inline meter
+# resolution_value: 0.1
+# resolution_unit: mA
+# nominal_interval_s: 1
+# max_gap_s: 5
+# stabilization_s: 10
+# window_s: 60
+# battery_condition: synthetic fixture, USB attached
+# notes: USB input includes charging; must not support a wireless claim
+t_s,current,unit
+0.000,45.0,mA
+1.000,45.0,mA
+2.000,45.0,mA
+3.000,45.0,mA
+4.000,45.0,mA
+5.000,45.0,mA
+6.000,45.0,mA
+7.000,45.0,mA
+8.000,45.0,mA
+9.000,45.0,mA
+10.000,45.0,mA
+11.000,45.0,mA
+12.000,45.0,mA
+13.000,45.0,mA
+14.000,45.0,mA
+15.000,45.0,mA
+16.000,45.0,mA
+17.000,45.0,mA
+18.000,45.0,mA
+19.000,45.0,mA
+20.000,45.0,mA
+21.000,45.0,mA
+22.000,45.0,mA
+23.000,45.0,mA
+24.000,45.0,mA
+25.000,45.0,mA
+26.000,45.0,mA
+27.000,45.0,mA
+28.000,45.0,mA
+29.000,45.0,mA
+30.000,45.0,mA
+31.000,45.0,mA
+32.000,45.0,mA
+33.000,45.0,mA
+34.000,45.0,mA
+35.000,45.0,mA
+36.000,45.0,mA
+37.000,45.0,mA
+38.000,45.0,mA
+39.000,45.0,mA
+40.000,45.0,mA
+41.000,45.0,mA
+42.000,45.0,mA
+43.000,45.0,mA
+44.000,45.0,mA
+45.000,45.0,mA
+46.000,45.0,mA
+47.000,45.0,mA
+48.000,45.0,mA
+49.000,45.0,mA
+50.000,45.0,mA
+51.000,45.0,mA
+52.000,45.0,mA
+53.000,45.0,mA
+54.000,45.0,mA
+55.000,45.0,mA
+56.000,45.0,mA
+57.000,45.0,mA
+58.000,45.0,mA
+59.000,45.0,mA
+60.000,45.0,mA
+61.000,45.0,mA
+62.000,45.0,mA
+63.000,45.0,mA
+64.000,45.0,mA
+65.000,45.0,mA
+66.000,45.0,mA
+67.000,45.0,mA
+68.000,45.0,mA
+69.000,45.0,mA
+70.000,45.0,mA

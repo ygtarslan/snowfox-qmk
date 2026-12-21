@@ -19,6 +19,7 @@ typedef enum {
 void snowfox_lighting_idle(void);
 void snowfox_lighting_suspend(void);
 uint32_t snowfox_lighting_load(void);
+bool snowfox_lighting_flush_pending(void);
 void snowfox_lighting_set_indicator(snowfox_indicator_t slot, uint8_t index, uint8_t red, uint8_t green, uint8_t blue);
 void snowfox_lighting_set_indicator_background(snowfox_indicator_t slot, uint8_t level);
 void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t opacity);
