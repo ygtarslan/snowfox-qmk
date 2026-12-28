@@ -4,9 +4,9 @@ Independent QMK firmware for the **Kemove Snowfox 61M v1.5**. It supports wired 
 
 I wanted the Snowfox to feel like it had shipped with QMK. That meant thinking through what happens when I switch from a Mac to a Windows PC, reach for arrow keys on a 60% board, or need to check the battery with the backlight off. The shortcuts and status lights are built into the keyboard, so I can use them with VIA closed or over Bluetooth.
 
-## What is new on main (1.0.0)
+## What is new in 1.0.0
 
-The `main` branch holds 1.0.0, which I run on my own Snowfox. It has no release download yet, so [build it from source](#build).
+1.0.0 is the build running on my own Snowfox. [Download it](#downloads).
 
 - **Faster key presses.** A press is sent at once. Only the release waits for the switch to settle.
 - **Freeze restart.** A frozen keyboard restarts itself after about four seconds.
@@ -18,7 +18,7 @@ The `main` branch holds 1.0.0, which I run on my own Snowfox. It has no release 
 
 I have checked typing over USB and Bluetooth, repeated unplugging, VIA saving, update mode and waking a sleeping Mac. Windows, a real freeze restart, the full host-switching matrix and battery life are still unchecked. Details are in the [verification notes](SNOWFOX.md).
 
-The downloads below are older builds. The [features guide](#features) describes main.
+The [features guide](#features) describes 1.0.0.
 
 ## Before you install
 
@@ -29,7 +29,16 @@ Check the PCB revision before flashing. This release targets the **Snowfox 61M v
 
 ## Downloads
 
-### Stable: v0.9.8
+### Latest: v1.0.0
+
+| Build | Choose it if you want | Download |
+| --- | --- | --- |
+| Default | The built-in keymap and controls | [Default firmware](https://github.com/ygtarslan/snowfox-qmk/releases/download/v1.0.0/kemove_snowfox_v1_5_default.bin) |
+| VIA | Remapping, macros and settings over USB | [VIA firmware](https://github.com/ygtarslan/snowfox-qmk/releases/download/v1.0.0/kemove_snowfox_v1_5_via.bin) · [Matching VIA JSON](https://github.com/ygtarslan/snowfox-qmk/releases/download/v1.0.0/snowfox-v1.5.json) |
+
+[v1.0.0 release notes and SHA-256 checksums](https://github.com/ygtarslan/snowfox-qmk/releases/tag/v1.0.0)
+
+### Older: v0.9.8
 
 | Build | Choose it if you want | Download |
 | --- | --- | --- |
@@ -77,7 +86,7 @@ The Default build has a fixed Enhanced keymap. The VIA build lets you change all
 ### VIA setup
 
 1. Plug in with a USB data cable and open VIA in a browser with WebHID support, such as desktop Chrome or Edge. [Open VIA](https://usevia.app/)
-2. In **Settings**, turn on **Show Design tab**. Under **Design**, leave **Use V2 definitions** off and load the JSON that matches your firmware. [main definition](via-userspace/snowfox-v1.5.json) · [RC definition](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/snowfox-v1.5.json) · [v0.9.8 definition](https://raw.githubusercontent.com/ygtarslan/snowfox-qmk/v0.9.8/via-userspace/snowfox-v1.5.json)
+2. In **Settings**, turn on **Show Design tab**. Under **Design**, leave **Use V2 definitions** off and load the JSON that matches your firmware. [v1.0.0 definition](https://github.com/ygtarslan/snowfox-qmk/releases/download/v1.0.0/snowfox-v1.5.json) · [RC definition](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/snowfox-v1.5.json) · [v0.9.8 definition](https://raw.githubusercontent.com/ygtarslan/snowfox-qmk/v0.9.8/via-userspace/snowfox-v1.5.json)
 3. Open **Configure** and authorize **Snowfox 61M**. This port uses a local definition. Some older Kemove firmware shares its USB ID, so check which firmware is installed if the layout or menus look wrong.
 
 | Where in Configure | What you can change |
@@ -168,7 +177,7 @@ The first two run on your computer with fake hardware. `board_check.py` asks you
 
 ## Build
 
-Clone the project and initialize the pinned dependencies. This builds main. For an older build, run `git switch --detach v0.9.8` or `v0.10.0-rc.1` before the submodule step. Use GNU Make (`gmake` on macOS with Homebrew), the QMK CLI, and `arm-none-eabi-gcc`. The tested toolchain is Arm GCC 13.3.1 with QMK CLI 1.2.0. [Upstream QMK setup](https://docs.qmk.fm/newbs_getting_started)
+Clone the project and initialize the pinned dependencies. This builds main. For a release, run `git switch --detach v1.0.0` (or an older tag) before the submodule step. Use GNU Make (`gmake` on macOS with Homebrew), the QMK CLI, and `arm-none-eabi-gcc`. The tested toolchain is Arm GCC 13.3.1 with QMK CLI 1.2.0. [Upstream QMK setup](https://docs.qmk.fm/newbs_getting_started)
 
 ```sh
 git clone https://github.com/ygtarslan/snowfox-qmk.git
@@ -176,7 +185,7 @@ cd snowfox-qmk
 git submodule update --init lib/chibios lib/chibios-contrib lib/lufa lib/printf
 ```
 
-Main uses link-time optimisation to fit the 56 KiB application region. Recovery steps and rollback images are in [tools/snowfox/RECOVERY.md](tools/snowfox/RECOVERY.md).
+Since 1.0.0 the build uses link-time optimisation to fit the 56 KiB application region. Recovery steps and rollback images are in [tools/snowfox/RECOVERY.md](tools/snowfox/RECOVERY.md).
 
 From a fresh checkout, apply the two LPC patches to the pinned ChibiOS-Contrib checkout once.
 

@@ -27,6 +27,7 @@ with a build of your target keymap. Keep the previous image for rollback.
 
 | Release | VIA BIN SHA-256 | Source |
 | --- | --- | --- |
+| v1.0.0 | `45853aa5508e23d1169e5b7d52051dac74bf47ae34ab0a26131b5722c2257dec` | tag `v1.0.0` |
 | v0.10.0-rc.1 | `152f555231f5bf010dab4439afb29cc04897531ba6b2a6b86c9220e7a30e01a1` | tag `v0.10.0-rc.1` |
 | v0.9.8 | `539556186ff37b0ab79a96540b2d094efd800af4f66b0bb4dc575249fc63bbfc` | tag `v0.9.8` |
 

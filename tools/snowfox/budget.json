@@ -1,10 +1,10 @@
 {
   "version": 1,
   "reference": {
-    "firmware": "1.0.0 (not yet released)",
-    "revision": "uncommitted on e4de527161f4 (v0.10.0-rc.1)",
+    "firmware": "v1.0.0",
+    "revision": "tag v1.0.0",
     "recorded": "tools/snowfox/README.md baseline procedure",
-    "note": "Sizes of the pass 5 build, checked offline only and not yet run on hardware. The RAM margin is space outside static allocations and reserved stacks and says nothing about peak stack usage. Update this file manually only after a deliberate firmware change has been verified; check.py never regenerates it."
+    "note": "Sizes of the released v1.0.0 build. The RAM margin is space outside static allocations and reserved stacks and says nothing about peak stack usage. Update this file manually only after a deliberate firmware change has been verified; check.py never regenerates it."
   },
   "targets": {
     "kemove/snowfox/v1_5:default": {

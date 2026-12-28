@@ -740,6 +740,8 @@ out of LTO so the image checkers can inspect them.
 
 ## Speed, battery and freeze restart pass
 
+Released as v1.0.0 on 2026-12-28.
+
 Found on the board on 2026-12-28: after unplugging, VBUS still reads present and
 the driver can read suspended or active. The removed sleeping-computer hold
 rejected keys then, and its wake signal could leave the driver active. USB now
