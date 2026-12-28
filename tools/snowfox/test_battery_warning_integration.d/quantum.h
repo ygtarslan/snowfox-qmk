@@ -73,6 +73,7 @@ void rgb_matrix_update_pwm_buffers(void);
 void rgb_matrix_set_suspend_state(bool suspend);
 bool rgb_matrix_get_suspend_state(void);
 bool rgb_matrix_is_enabled(void);
+uint8_t rgb_matrix_get_val(void);
 
 // Suspend hooks called by the board's *_kb handlers.
 void suspend_power_down_user(void);

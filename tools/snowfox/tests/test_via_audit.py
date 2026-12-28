@@ -117,7 +117,7 @@ class StaticContractTests(unittest.TestCase):
 
     def test_control_bindings_and_contract(self):
         controls = self.result["controls"]
-        self.assertEqual(len(controls), 18)
+        self.assertEqual(len(controls), 19)
         by_id = {row["content"]: row for row in controls}
         self.assertEqual(set(by_id), set(via_audit.CONTROL_META))
         for content_id, row in by_id.items():
@@ -159,7 +159,7 @@ class StaticContractTests(unittest.TestCase):
         self.assertEqual(len(by_id["id_qmk_rgb_matrix_effect"]["options"]), 18)
         self.assertEqual(self.result["firmware_custom_ids"],
                          ["0x30", "0x31", "0x32", "0x34", "0x35", "0x36", "0x37",
-                          "0x38", "0x39", "0x3A", "0x41", "0x42", "0x43", "0x44"])
+                          "0x38", "0x39", "0x3A", "0x41", "0x42", "0x43", "0x44", "0x45"])
         # Native menu paths stay clean and grouped by purpose.
         self.assertEqual(by_id["id_qmk_rgb_matrix_brightness"]["menu"],
                          "Lighting > Backlight")
@@ -243,11 +243,14 @@ class StaticContractTests(unittest.TestCase):
         self.assertTrue(any("unknown type" in e for e in errors), errors)
 
     def test_firmware_versions_and_read_only_field(self):
+        metadata = REPO_ROOT / "keyboards/kemove/snowfox/v1_5/keyboard.json"
+        release = json.loads(metadata.read_text())["usb"]["device_version"]
+        release_bcd = int("".join(part for part in release.split(".")), 16)
         versions = self.result["firmware"]["versions"]
-        self.assertEqual(versions["usb_device_version"]["text"], "0.9.8")
-        self.assertEqual(versions["usb_device_version"]["bcd_device"], 0x0098)
-        self.assertEqual(versions["usb_device_version"]["decoded"], "0.9.8")
-        self.assertEqual(versions["via_firmware_version"]["value"], 2)
+        self.assertEqual(versions["usb_device_version"]["text"], release)
+        self.assertEqual(versions["usb_device_version"]["bcd_device"], release_bcd)
+        self.assertEqual(versions["usb_device_version"]["decoded"], release)
+        self.assertEqual(versions["via_firmware_version"]["value"], 3)
         self.assertEqual(versions["via_protocol_version"]["value"], 13)
         self.assertEqual(versions["qmk_keycodes_version_bcd"]["value"], 9)
         self.assertEqual(versions["via_eeprom_signature"]["value"], 0x534601)
@@ -267,9 +270,9 @@ class StaticContractTests(unittest.TestCase):
             self.assertTrue(item["firmware_get"])
             self.assertEqual(item["firmware_set"], "id_unhandled")
         display = self.result["firmware"]["version_display"]
-        self.assertEqual(display["release"], "0.9.8")
-        self.assertEqual(display["decoded"], "0.9.8")
-        self.assertEqual(display["bcd_device"], "0x0098")
+        self.assertEqual(display["release"], release)
+        self.assertEqual(display["decoded"], release)
+        self.assertEqual(display["bcd_device"], f"0x{release_bcd:04X}")
         self.assertTrue(display["bcd_roundtrip"])
         self.assertEqual(display["bcd_0x0098_decodes_to"], "0.9.8")
         self.assertEqual(display["definition_hardcoded_version_literals"], [])

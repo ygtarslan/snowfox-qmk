@@ -39,6 +39,9 @@ void _exit(int status);
 #include "battery_warning.h"
 #include "test_battery_dimming.d/board_led_map.h"
 
+// The real QMK lightness table the board build links.
+#define USE_CIE1931_CURVE
+#include "../../quantum/led_tables.c"
 #include "../../keyboards/kemove/snowfox/v1_5/radio.c"
 #include "../../keyboards/kemove/snowfox/v1_5/indicators.c"
 #include "../../keyboards/kemove/snowfox/v1_5/sled1734x.c"
@@ -362,7 +365,11 @@ static void qmk_render_frame(void) {
     rgb_matrix_driver.flush();
 }
 
-static uint8_t led_chip(uint8_t led) { return red_channel[led] / CHANNELS_PER_CHIP; }
+// A position without a light must fail the test, not read past the table.
+static uint8_t led_chip(uint8_t led) {
+    assert(led < RGB_MATRIX_LED_COUNT);
+    return red_channel[led] / CHANNELS_PER_CHIP;
+}
 static uint8_t led_sink(uint8_t led) { return red_channel[led] % CHANNELS_PER_CHIP; }
 static uint8_t led_duty(uint8_t led, uint8_t component) {
     return spi_pwm[led_chip(led)][led_sink(led) + 12 * component];
@@ -582,7 +589,7 @@ static void scenario_explicit_missing_host(void) {
     assert(snowfox_radio_light(false) == RADIO_LIGHT_FAILED);
     assert(last_matrix_activity_elapsed() > T_ATTENTION_MS); // the user looked away
     const uint32_t failed_at = now_ms;
-    advance_ms(20);
+    advance_ms(100); // red blends in over 80 ms
     // Explicit failure is shown at full red even with stale activity.
     assert(led_duty(EXPECTED_LED_X, 0) == 255 && !led_duty(EXPECTED_LED_X, 1) && !led_duty(EXPECTED_LED_X, 2));
     assert(led_dark(EXPECTED_LED_Z) || led_duty(EXPECTED_LED_Z, 0) == 255); // no stale old-slot cue colour
@@ -943,7 +950,7 @@ static void scenario_late_event_after_explicit(int unused) {
     // Fn held still shows the connected status.
     fn_held = true;
     cue_stats_t status = {0};
-    observe_ms(100, EXPECTED_LED_Z, &status);
+    observe_ms(400, EXPECTED_LED_Z, &status); // after the 250 ms quiet delay
     fn_held = false;
     LIGHT_ASSERT(status.lit_ms > 0 && led_duty(EXPECTED_LED_Z, 1) == 255);
     check_trace("late_event_after_explicit", C3_TRACE_LATE_EXPLICIT);
@@ -1068,7 +1075,7 @@ static void scenario_advisory_envelope(int mode) {
             // (RGB off flushes on the board's own cadence; its stream is
             // compared byte for byte with the pre-C4 build instead.)
             if (lit_base && now_ms % FRAME_LIMIT_MS == 0 && prev_w >= 0 && mode != ADV_ANIMATED) {
-                const uint8_t expected = snowfox_lighting_ease((uint8_t)prev_w) / 2;
+                const uint8_t expected = snowfox_cue_curve((uint8_t)prev_w) / 2;
                 LIGHT_ASSERT(r == expected);
             }
         }
@@ -1076,7 +1083,7 @@ static void scenario_advisory_envelope(int mode) {
             LIGHT_ASSERT(r >= g); // additive red over the fading base never wraps
             // During the lead-in the red rises on top of the fading base.
             if (since < ADV_LEAD_IN_MS && now_ms % FRAME_LIMIT_MS == 0 && prev_w >= 0 && mode != ADV_LIVE_EDIT) {
-                const uint8_t added = snowfox_lighting_ease((uint8_t)prev_w) / 2;
+                const uint8_t added = snowfox_cue_curve((uint8_t)prev_w) / 2;
                 LIGHT_ASSERT(r >= g + added - 1 || r == 255);
             }
         }
@@ -1155,8 +1162,8 @@ static void scenario_advisory_envelope(int mode) {
     adv_animated = false;
 }
 
-// RGB off: the duty on physical 1 is byte-identical to the S08 behaviour, red
-// ease(frame)/2 at 41 units on every flush, released at once.
+// RGB off: physical 1 carries red curve(frame)/2 at 41 units on every flush and
+// releases at once.
 static void scenario_advisory_rgb_off_exact(int bars) {
     memset(host_present, 0, sizeof(host_present));
     module_cancel_pending();
@@ -1182,14 +1189,300 @@ static void scenario_advisory_rgb_off_exact(int bars) {
     }
     assert(mismatches == 0);
     printf("    advisory rgb-off bars=%d: board flushes=%u spi=%08x\n", bars, board_flushes, spi_stream_hash);
-    // Pinned on the pre-C4 (C3) build: same SPI bytes and the same board
-    // flush cadence with RGB off.
-    assert(board_flushes == 62);
-    assert(spi_stream_hash == (bars == 1 ? 0xb3a903cau : 0xb0934b72u));
+    // Change detector for RGB-off SPI bytes and board flush cadence, pinned
+    // with the CIE pulse envelope (fewer distinct low steps than before).
+    assert(board_flushes == (bars == 1 ? 60u : 54u));
+    assert(spi_stream_hash == (bars == 1 ? 0xdad2e61au : 0x18c1816cu));
 }
 
 // Board state lives in file-scope statics, so each scenario boots in its own
 // child process, like a power cycle. A failing child fails the suite.
+// ---------------------------------------------------------------------------
+// Cue rules: blend from the base, quiet Fn status, hold glow, sleep and wake
+// fades, loader frame, lock lights, plug sweep and indicator brightness.
+// ---------------------------------------------------------------------------
+
+static bool usb_traffic_on;
+
+static void cue_tick(void) {
+    if (usb_traffic_on) snowfox_fake_usb_regs.INFO = (now_ms + 1) & USB_INFO_FRAME_NR_MASK;
+    tick();
+}
+static void cue_advance(uint32_t ms) {
+    for (uint32_t i = 0; i < ms; ++i) cue_tick();
+}
+static uint32_t total_light(uint8_t led) { return led_light(led, 0) + led_light(led, 1) + led_light(led, 2); }
+static uint8_t led_at(uint8_t row, uint8_t col) { return g_led_config.matrix_co[row][col]; }
+
+// A lit white base, Bluetooth manually disconnected so no radio cue competes.
+static void cue_setup(bool battery) {
+    memset(host_present, 0, sizeof(host_present));
+    module_cancel_pending();
+    rgb_enabled = true;
+    requested_val = 255;
+    base_red = base_green = base_blue = 255;
+    usb_traffic_on = false;
+    boot_origin = 0;
+    boot(1, battery);
+    eeprom_kb |= 4u;
+    bluetooth_init();
+    cue_advance(3000);
+    last_activity_ms = now_ms;
+}
+
+static void scenario_blend_from_base(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t caps = led_at(2, 0);
+    const uint32_t base = total_light(caps);
+    caps_led = true;
+    uint32_t lowest = UINT32_MAX;
+    for (uint32_t ms = 0; ms < 400; ++ms) {
+        cue_tick();
+        lowest = MIN(lowest, total_light(caps));
+    }
+    printf("    caps blend: base=%u lowest=%u final_red=%u\n", base, lowest, led_light(caps, 0));
+    assert(lowest * 4 >= base); // never cut to black on the way in
+    assert(led_light(caps, 0) == 255u * MAX_CURRENT && !led_light(caps, 1));
+
+    // A connecting breath starts over the base the same way.
+    caps_led = false;
+    cue_advance(700);
+    const uint8_t z = led_at(3, 2);
+    physical_press();
+    snowfox_radio_select(1, false);
+    lowest = UINT32_MAX;
+    for (uint32_t ms = 0; ms < 320; ++ms) {
+        cue_tick();
+        lowest = MIN(lowest, total_light(z));
+    }
+    printf("    connect blend: lowest=%u\n", lowest);
+    assert(lowest * 6 >= base);
+}
+
+static void scenario_quiet_fn_status(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t q = led_at(1, 1), w = led_at(1, 2), z = led_at(3, 2), neighbour = led_at(3, 0);
+    fn_held = true;
+    cue_advance(200);
+    assert(total_light(w) == total_light(neighbour) && total_light(z) == total_light(neighbour));
+    cue_advance(100);
+    assert(led_light(w, 0) == 0 && led_light(w, 1) == 255u * MAX_CURRENT); // Windows marker
+    assert(led_light(z, 0) == 255u * MAX_CURRENT && !led_light(z, 2));     // disconnected orange
+    assert(total_light(q) == total_light(neighbour));
+    fn_held = false;
+    cue_advance(700);
+    // Pressing Q, W or a slot key shows them at once.
+    fn_held = true;
+    snowfox_lighting_show_status();
+    cue_advance(16);
+    assert(led_light(w, 1) == 255u * MAX_CURRENT);
+}
+
+static void scenario_hold_glow(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t key = led_at(1, 4); // Fn+R factory reset
+    fn_held = true;
+    snowfox_lighting_hold_begin(1, 4, SNOWFOX_HOLD_RESET);
+    cue_advance(1500);
+    const uint32_t halfway_green = led_light(key, 1);
+    assert(halfway_green > 0 && halfway_green < 255u * MAX_CURRENT); // base fading under the red
+    cue_advance(1500 + 40);
+    assert(total_light(key) == 0); // armed: first blink is dark
+    cue_advance(80);
+    assert(led_light(key, 0) == 255u * MAX_CURRENT && !led_light(key, 1));
+    cue_advance(400);
+    assert(led_light(key, 0) == 255u * MAX_CURRENT); // armed and steady
+    snowfox_lighting_hold_end();
+    cue_advance(700);
+    assert(total_light(key) == total_light(led_at(1, 5)));
+    // Releasing Fn cancels and the glow leaves.
+    snowfox_lighting_hold_begin(1, 4, SNOWFOX_HOLD_RESET);
+    cue_advance(1000);
+    fn_held = false;
+    cue_advance(700);
+    assert(total_light(key) == total_light(led_at(1, 5)));
+}
+
+static void scenario_sleep_and_wake_fade(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t led = led_at(3, 0);
+    const uint32_t full = total_light(led);
+    last_activity_ms = now_ms - 180000u + 1u;
+    uint32_t previous = full, largest_drop = 0, dimmed_at = 0, black_at = 0;
+    const uint32_t start = now_ms;
+    for (uint32_t ms = 0; ms < 800; ++ms) {
+        cue_tick();
+        const uint32_t light = total_light(led);
+        if (previous > light) largest_drop = MAX(largest_drop, previous - light);
+        if (!dimmed_at && light < full) dimmed_at = now_ms - start;
+        if (!black_at && !light) black_at = now_ms - start;
+        previous = light;
+    }
+    printf("    idle fade: from %u ms to %u ms, largest step %u of %u\n", dimmed_at, black_at, largest_drop, full);
+    assert(black_at - dimmed_at >= 350 && black_at <= 640);
+    assert(largest_drop * 5 <= full);
+    assert(rgb_suspend_state);
+    last_activity_ms = now_ms;
+    cue_advance(17);
+    assert(total_light(led) * 5 >= full); // the first frame answers
+    cue_advance(150);
+    assert(total_light(led) == full);
+}
+
+static void scenario_loader_frame(int unused) {
+    (void)unused;
+    cue_setup(true);
+    fn_held = true;
+    snowfox_lighting_hold_begin(3, 6, SNOWFOX_HOLD_UPDATE);
+    cue_advance(1100);
+    snowfox_lighting_hold_end();
+    snowfox_lighting_update_mode();
+    const uint8_t b = led_at(3, 6);
+    for (uint8_t i = 0; i < RGB_MATRIX_LED_COUNT; ++i) {
+        if (i != b) assert(total_light(i) == 0);
+    }
+    assert(led_light(b, 0) && led_light(b, 0) == led_light(b, 1) && led_light(b, 1) == led_light(b, 2));
+    assert(spi_power[0] && spi_power[1]);
+}
+
+static void scenario_lock_lights(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t gui = led_at(4, 2), caps = led_at(2, 0);
+    rgb_enabled = false;
+    cue_advance(100);
+    snowfox_lighting_gui_lock(true);
+    cue_advance(400);
+    assert(led_light(gui, 0) > 0 && led_light(gui, 0) < 100u * MAX_CURRENT);
+    caps_led = true;
+    cue_advance(400);
+    assert(led_light(caps, 0) == 255u * MAX_CURRENT);
+    // Lock lights rest with the idle keyboard and return with the next key.
+    last_activity_ms = now_ms - 180000u;
+    cue_advance(1800);
+    assert(total_light(gui) == 0 && total_light(caps) == 0);
+    assert(!spi_power[0] && !spi_power[1]);
+    last_activity_ms = now_ms;
+    cue_advance(400);
+    assert(led_light(caps, 0) == 255u * MAX_CURRENT && led_light(gui, 0) > 0);
+    snowfox_lighting_gui_lock(false);
+    cue_advance(700);
+    assert(total_light(gui) == 0);
+}
+
+static void scenario_sweep_only_on_new_session(int unused) {
+    (void)unused;
+    cue_setup(true);
+    rgb_enabled = false;
+    cue_advance(1500);
+    const uint8_t tab = led_at(1, 0);
+    usb_connected = usb_power = true;
+    usb_traffic_on = true;
+    snowfox_lighting_usb_reset();
+    uint32_t lit = 0;
+    for (uint32_t ms = 0; ms < 2500; ++ms) {
+        cue_tick();
+        if (total_light(tab)) {
+            ++lit;
+            assert(led_light(tab, 0) == led_light(tab, 1) && led_light(tab, 1) == led_light(tab, 2)); // white
+        }
+    }
+    assert(lit > 100);
+    // Sleep and resume: traffic stops and returns without a bus reset.
+    for (int reconnect = 0; reconnect < 2; ++reconnect) {
+        usb_traffic_on = usb_connected = false;
+        cue_advance(1500);
+        usb_traffic_on = usb_connected = true;
+        if (reconnect) snowfox_lighting_usb_reset();
+        lit = 0;
+        for (uint32_t ms = 0; ms < 2500; ++ms) {
+            cue_tick();
+            if (total_light(tab)) ++lit;
+        }
+        printf("    sweep after %s: lit %u ms\n", reconnect ? "replug" : "resume", lit);
+        assert(reconnect ? lit > 100 : lit == 0);
+    }
+}
+
+static void scenario_indicator_brightness(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t caps = led_at(2, 0);
+    requested_val = 80;
+    caps_led = true;
+    cue_advance(500);
+    assert(led_light(caps, 0) == 255u * MAX_CURRENT); // Full is the default
+    snowfox_lighting_cue_match(true);
+    cue_advance(32);
+    // Match: lightness floor 112 on the CIE curve.
+    const uint32_t expected = (uint32_t)CIE1931_CURVE[112] * MAX_CURRENT;
+    assert(led_light(caps, 0) + MAX_CURRENT >= expected && led_light(caps, 0) <= expected);
+    snowfox_lighting_cue_match(false);
+    cue_advance(32);
+    assert(led_light(caps, 0) == 255u * MAX_CURRENT);
+}
+
+static void scenario_slot_switch_fades_old_key(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t z = led_at(3, 2), x = led_at(3, 3), neighbour = led_at(3, 0);
+    fn_held = true;
+    snowfox_lighting_show_status();
+    cue_advance(100);
+    assert(led_light(z, 0) == 255u * MAX_CURRENT);
+    physical_press();
+    snowfox_radio_select(2, false);
+    cue_advance(40);
+    assert(total_light(z) != total_light(neighbour) && led_light(z, 0) > led_light(z, 2)); // still fading orange
+    fn_held = false;
+    cue_advance(700);
+    assert(total_light(z) == total_light(neighbour));
+    assert(led_light(x, 2) > 0);
+}
+
+// Going back to the slot just left, while the new one is still blending in,
+// must not let the old key's fading copy blank it.
+static void scenario_slot_reselect_stays_lit(int unused) {
+    (void)unused;
+    cue_setup(true);
+    const uint8_t z = led_at(3, 2);
+    fn_held = true;
+    snowfox_lighting_show_status();
+    cue_advance(100);
+    physical_press();
+    snowfox_radio_select(2, false);
+    cue_advance(100);
+    snowfox_radio_select(1, false);
+    fn_held = false;
+    // The new breath rises for 320 ms and peaks: its blue must only grow while
+    // the copy left behind on this key would have been fading.
+    uint32_t previous = 0, peak = 0;
+    for (uint32_t ms = 0; ms < 350; ++ms) {
+        cue_tick();
+        const uint32_t blue = led_light(z, 2);
+        if (ms > 150) assert(blue >= previous);
+        previous = blue;
+        peak = MAX(peak, blue);
+    }
+    assert(peak == 255u * MAX_CURRENT);
+}
+
+// QK_BOOTLOADER from a remapped key lights B, not an earlier held key.
+static void scenario_loader_frame_after_other_hold(int unused) {
+    (void)unused;
+    cue_setup(true);
+    snowfox_lighting_hold_begin(3, 2, SNOWFOX_HOLD_PAIR);
+    cue_advance(60);
+    snowfox_lighting_hold_end();
+    cue_advance(700);
+    snowfox_lighting_update_mode();
+    assert(total_light(led_at(3, 6)) && !total_light(led_at(3, 2)));
+}
+
 static int failures;
 static void run_isolated(const char *name, void (*scenario)(int), int arg) {
     fflush(stdout);
@@ -1236,6 +1529,17 @@ int main(void) {
     }
     run_isolated("advisory_rgb_off_exact", scenario_advisory_rgb_off_exact, 1);
     run_isolated("advisory_rgb_off_exact", scenario_advisory_rgb_off_exact, 2);
+    run_isolated("blend_from_base", scenario_blend_from_base, 0);
+    run_isolated("quiet_fn_status", scenario_quiet_fn_status, 0);
+    run_isolated("hold_glow", scenario_hold_glow, 0);
+    run_isolated("sleep_and_wake_fade", scenario_sleep_and_wake_fade, 0);
+    run_isolated("loader_frame", scenario_loader_frame, 0);
+    run_isolated("lock_lights", scenario_lock_lights, 0);
+    run_isolated("sweep_only_on_new_session", scenario_sweep_only_on_new_session, 0);
+    run_isolated("indicator_brightness", scenario_indicator_brightness, 0);
+    run_isolated("slot_switch_fades_old_key", scenario_slot_switch_fades_old_key, 0);
+    run_isolated("slot_reselect_stays_lit", scenario_slot_reselect_stays_lit, 0);
+    run_isolated("loader_frame_after_other_hold", scenario_loader_frame_after_other_hold, 0);
     for (int v = 0; v < 2 * (int)ARRAY_SIZE(gauge_vals); ++v) {
         run_isolated("gauge_placeholder_compositor", scenario_gauge_placeholder_compositor, v);
     }

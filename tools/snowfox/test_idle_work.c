@@ -25,6 +25,9 @@
 #include "radio.h"
 #include "test_battery_dimming.d/board_led_map.h"
 
+// The real QMK lightness table the board build links.
+#define USE_CIE1931_CURVE
+#include "../../quantum/led_tables.c"
 #include "../../keyboards/kemove/snowfox/v1_5/indicators.c"
 #include "../../keyboards/kemove/snowfox/v1_5/sled1734x.c"
 
@@ -434,18 +437,20 @@ static void return_to_active_white(void) {
 static void scenario_idle_windows_with_static_indicator(void) {
     return_to_active_white();
 
-    // Caps Lock stays solid red while the main RGB timeout blanks the effect.
-    caps_led = true;
+    // A slot status cue stays solid while the main RGB timeout blanks the effect.
+    radio_signal = RADIO_LIGHT_DISCONNECTED;
     advance_ms(400);
-    expect_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
+    expect_led(EXPECTED_LED_Z, 255, 85, 0, MAX_CURRENT);
     assert(!rgb_suspend_state);
 
     schedule_timeout_in(100);
     advance_ms(100);
+    assert(!rgb_suspend_state); // the background fades out first
+    advance_ms(600);
     assert(rgb_suspend_state);
     assert(spi_power[0] && spi_power[1]);
-    expect_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
-    expect_led(0, 0, 0, 0, MAX_CURRENT); // Background blanked; Caps keeps chip 0 at full current.
+    expect_led(EXPECTED_LED_Z, 255, 85, 0, MAX_CURRENT);
+    expect_led(0, 0, 0, 0, MAX_CURRENT); // Background blanked; the cue keeps chip 0 at full current.
     check_spi_matches_driver();
 
     // Let any entry frame settle, then compare equivalent 1 s idle windows.
@@ -468,13 +473,13 @@ static void scenario_idle_windows_with_static_indicator(void) {
     const uint32_t w2_spi = spi_writes - s0;
     const uint32_t w2_bytes = spi_bytes - b0;
 
-    printf("idle-window caps: 1s pwm=%u color=%u spi=%u bytes=%u; 1s pwm=%u color=%u spi=%u bytes=%u\n",
+    printf("idle-window cue: 1s pwm=%u color=%u spi=%u bytes=%u; 1s pwm=%u color=%u spi=%u bytes=%u\n",
            w1_pwm, w1_color, w1_spi, w1_bytes, w2_pwm, w2_color, w2_spi, w2_bytes);
     assert(w1_pwm == 0 && w2_pwm == 0);
     assert(w1_color == 0 && w2_color == 0);
     assert(w1_spi == 0 && w2_spi == 0);
     assert(w1_bytes == 0 && w2_bytes == 0);
-    expect_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
+    expect_led(EXPECTED_LED_Z, 255, 85, 0, MAX_CURRENT);
     check_spi_matches_driver();
 
     // Manually disabled RGB takes the same blanking path; a static indicator
@@ -484,20 +489,20 @@ static void scenario_idle_windows_with_static_indicator(void) {
     p0 = pwm_update_calls;
     s0 = spi_writes;
     advance_ms(IDLE_WINDOW_MS);
-    printf("idle-window caps rgb-off: pwm=%u spi=%u\n", pwm_update_calls - p0, spi_writes - s0);
+    printf("idle-window cue rgb-off: pwm=%u spi=%u\n", pwm_update_calls - p0, spi_writes - s0);
     assert(pwm_update_calls == p0 && spi_writes == s0);
-    expect_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
+    expect_led(EXPECTED_LED_Z, 255, 85, 0, MAX_CURRENT);
     check_spi_matches_driver();
 }
 
 static void scenario_animation_and_override(void) {
-    // Caps releases with its 320/220 ms fade, then the driver sleeps.
+    // The cue releases with its 320/220 ms fade, then the driver sleeps.
     uint32_t p0 = pwm_update_calls;
-    caps_led = false;
+    radio_signal = RADIO_LIGHT_OFF;
     uint32_t latency = 0;
     wait_first_board_update(p0, &latency);
     printf("caps-release first changed update: %u ms\n", latency);
-    // show_lock steps its own 16 ms frame, then the blanking path's 16 ms gate.
+    // The cue steps its own frame, then the blanking path's 16 ms gate.
     assert(latency <= 2 * FRAME_LIMIT_MS + 1);
     advance_ms(700 - latency);
     const uint32_t caps_fade_calls = pwm_update_calls - p0;
@@ -511,6 +516,10 @@ static void scenario_animation_and_override(void) {
     assert(pwm_update_calls == p0 && spi_writes == s0);
 
     // F-row lock pulse is an animation: changed frames continue while visible.
+    // Switching it on takes a key press, which also wakes the keyboard.
+    poke();
+    advance_ms(64);
+    advance_ms(1100);
     frow_held = true;
     p0 = pwm_update_calls;
     wait_first_board_update(p0, &latency);
@@ -566,7 +575,7 @@ static void scenario_first_frame_wake_and_brightness(void) {
     return_to_active_white();
     // All indicators off, sleeping with both LED drivers powered down.
     schedule_timeout_in(100);
-    advance_ms(100);
+    advance_ms(700);
     assert(rgb_suspend_state);
     advance_ms(1100);
     assert(spi_power[0] == 0 && spi_power[1] == 0);
@@ -585,6 +594,7 @@ static void scenario_first_frame_wake_and_brightness(void) {
     assert(!rgb_suspend_state);
     assert(spi_power[0] && spi_power[1]);
     assert(spi_current_units[0] == 16 && spi_current_units[1] == 16);
+    advance_ms(128); // the 120 ms wake fade completes
     for (uint8_t led = 0; led < RGB_MATRIX_LED_COUNT; ++led) {
         expect_led(led, 205, 205, 205, 16);
     }
@@ -599,7 +609,7 @@ static void scenario_first_frame_wake_and_brightness(void) {
     advance_ms(100);
     expect_led(0, 255, 255, 255, MAX_CURRENT);
     schedule_timeout_in(100);
-    advance_ms(100);
+    advance_ms(700);
     assert(rgb_suspend_state);
     advance_ms(1100);
     assert(spi_power[0] == 0 && spi_power[1] == 0);
@@ -613,6 +623,7 @@ static void scenario_first_frame_wake_and_brightness(void) {
     assert(first2_ms - wake2_at <= FRAME_LIMIT_MS);
     assert(spi_power[0] && spi_power[1]);
     assert(spi_current_units[0] == MAX_CURRENT && spi_current_units[1] == MAX_CURRENT);
+    advance_ms(128);
     for (uint8_t led = 0; led < RGB_MATRIX_LED_COUNT; ++led) {
         expect_led(led, 255, 255, 255, MAX_CURRENT);
     }
@@ -672,26 +683,24 @@ static void scenario_usb_transition(void) {
     return_to_active_white();
     caps_led = true;
     advance_ms(400);
-    schedule_timeout_in(100);
-    advance_ms(100);
-    assert(rgb_suspend_state);
-    advance_ms(64);
     expect_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
     assert(spi_power[0] && spi_power[1]);
 
-    // USB suspend blanks indicators and turns the drivers off.
+    // USB suspend fades the background and lock lights, then turns drivers off.
     radio_usb_suspended = true;
     advance_ms(32);
+    assert(spi_power[0] && spi_power[1]);
+    advance_ms(600);
     assert(spi_power[0] == 0 && spi_power[1] == 0);
     for (uint8_t channel = 0; channel < CHANNELS_PER_CHIP; ++channel) {
         assert(spi_pwm[0][channel] == 0 && spi_pwm[1][channel] == 0);
     }
 
-    // Resuming requests the first Caps fade frame promptly, then restores it.
+    // Resuming writes the first lit frame promptly, then restores Caps.
     const uint32_t resume_at = now_ms;
-    const uint32_t calls_before = pwm_update_calls;
+    const uint32_t writes_before = spi_pwm_writes;
     radio_usb_suspended = false;
-    while (now_ms < resume_at + 32 && pwm_update_calls == calls_before) {
+    while (now_ms < resume_at + 32 && spi_pwm_writes == writes_before) {
         tick();
     }
     const uint32_t first_call_ms = now_ms - resume_at;
@@ -730,7 +739,7 @@ static void scenario_reconnect_indicator(void) {
     return_to_active_white();
     // Enter RGB timeout with no indicator; driver powers down after 1 s.
     schedule_timeout_in(100);
-    advance_ms(100);
+    advance_ms(700);
     assert(rgb_suspend_state);
     advance_ms(1100);
     assert(spi_power[0] == 0 && spi_power[1] == 0);
@@ -787,6 +796,10 @@ enum {
     RADIO_FRAME_MS = 12,
     RELEASE_FADE_MS = 320,
     RELEASE_RETURN_MS = 220,
+    // Envelopes ease in perceived lightness (CIE 1931): duty steps are larger
+    // near full brightness, and the dim tail reads as dark up to 4 frames early.
+    CURVE_DARK_EARLY_MS = 4 * RADIO_FRAME_MS,
+    CURVE_MAX_STEP = 64,
     // With RGB enabled the composited frame reaches the SPI at QMK's 16 ms
     // flush, so a 12 ms radio frame can land up to one flush late and two
     // radio frames can share one flush: the 220 ms eased return then moves
@@ -887,10 +900,10 @@ static void scenario_radio_release_envelope(void) {
     printf("release failed: first red=%u dark@%u base@%u max_step=%u\n", t.first_light[0], t.dark_from,
            t.base_from, t.max_step);
     assert(t.first_light[0] >= 200u * MAX_CURRENT && !t.first_light[1] && !t.first_light[2]);
-    assert(t.dark_from >= RELEASE_FADE_MS - RADIO_FRAME_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from >= RELEASE_FADE_MS - CURVE_DARK_EARLY_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from > RELEASE_FADE_MS + RELEASE_RETURN_MS - 2 * RADIO_FRAME_MS);
-    assert(t.max_step <= 48);
+    assert(t.max_step <= CURVE_MAX_STEP);
 
     // Connecting breath released at its peak: fades from the displayed blue.
     radio_settle(RADIO_LIGHT_OFF, 700);
@@ -900,9 +913,9 @@ static void scenario_radio_release_envelope(void) {
     printf("release connecting@peak: first blue=%u dark@%u base@%u max_step=%u\n", t.first_light[2],
            t.dark_from, t.base_from, t.max_step);
     assert(t.first_light[2] >= 200u * MAX_CURRENT && t.first_light[0] == 0);
-    assert(t.dark_from >= RELEASE_FADE_MS - RADIO_FRAME_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from >= RELEASE_FADE_MS - CURVE_DARK_EARLY_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
-    assert(t.max_step <= 48);
+    assert(t.max_step <= CURVE_MAX_STEP);
 
     // Connecting breath released inside its dark trough: there is nothing to
     // fade, so the live base returns at once over 220 ms and no blue reappears.
@@ -913,23 +926,24 @@ static void scenario_radio_release_envelope(void) {
     printf("release connecting@trough: dark@%u base@%u max_step=%u\n", t.dark_from, t.base_from, t.max_step);
     assert(t.dark_from == 1);
     assert(t.base_from <= RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS && t.base_from > RELEASE_RETURN_MS - 2 * RADIO_FRAME_MS);
-    assert(!t.cue_colour_after_dark && t.max_step <= 48);
+    assert(!t.cue_colour_after_dark && t.max_step <= CURVE_MAX_STEP);
 
-    // Pairing breath (440 ms period) released mid-rise.
+    // Pairing breath released during its first rise, while it is still blending
+    // in over the base: it blends straight back without going through black.
     radio_settle(RADIO_LIGHT_OFF, 700);
     radio_settle(RADIO_LIGHT_PAIRING, 120);
-    const uint8_t pairing_blue = led_duty(EXPECTED_LED_Z, 2);
-    assert(pairing_blue > 64 && pairing_blue < 255);
+    assert(led_duty(EXPECTED_LED_Z, 2) == 255);
+    assert(led_duty(EXPECTED_LED_Z, 0) > 0 && led_duty(EXPECTED_LED_Z, 0) < 255);
     t = trace_release(800);
-    assert(t.first_light[2] > 0 && t.first_light[2] <= (uint32_t)pairing_blue * MAX_CURRENT);
-    assert(t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
-    assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from == UINT32_MAX);
+    assert(t.base_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.max_step <= CURVE_MAX_STEP);
 
     // Existing green and orange releases are unchanged: 320 + 220 ms.
     radio_settle(RADIO_LIGHT_OFF, 700);
     radio_settle(RADIO_LIGHT_DISCONNECTED, 300);
     t = trace_release(800);
-    assert(t.dark_from >= RELEASE_FADE_MS - RADIO_FRAME_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from >= RELEASE_FADE_MS - CURVE_DARK_EARLY_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
 
     // A new signal mid-fade replaces the release at once (no red lingers).
@@ -945,16 +959,18 @@ static void scenario_radio_release_envelope(void) {
     radio_settle(RADIO_LIGHT_FAILED, FRAME_LIMIT_MS + 1);
     expect_led(EXPECTED_LED_Z, 255, 0, 0, MAX_CURRENT);
 
-    // A slot change mid-release returns the old slot to the base at once and
-    // never paints the fading colour on the new slot.
+    // A slot change mid-release finishes the fade on the old key and never
+    // paints the fading colour on the new slot.
     radio_settle(RADIO_LIGHT_OFF, 1);
     radio_settle(RADIO_LIGHT_OFF, 100);
     radio_active_slot = 2;
     advance_ms(FRAME_LIMIT_MS + 1);
-    assert(z_matches_base());
+    assert(!z_matches_base() && led_duty(EXPECTED_LED_Z, 0) > 0 && !led_duty(EXPECTED_LED_Z, 2));
     for (uint8_t c = 0; c < 3; ++c) {
         assert(led_light_ch(EXPECTED_LED_X, c) == led_light_ch(EXPECTED_LED_Z_NEIGHBOUR, c));
     }
+    advance_ms(600);
+    assert(z_matches_base());
     radio_active_slot = 1;
     advance_ms(700);
 
@@ -962,7 +978,7 @@ static void scenario_radio_release_envelope(void) {
     animate_base = true;
     radio_settle(RADIO_LIGHT_FAILED, 300);
     t = trace_release(800);
-    assert(t.dark_from >= RELEASE_FADE_MS - RADIO_FRAME_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from >= RELEASE_FADE_MS - CURVE_DARK_EARLY_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + FRAME_LIMIT_MS + RADIO_FRAME_MS);
     animate_base = false;
     base_red = base_green = base_blue = 255;
@@ -995,7 +1011,9 @@ static void scenario_radio_release_envelope(void) {
     radio_settle(RADIO_LIGHT_FAILED, 300);
     radio_settle(RADIO_LIGHT_OFF, 100);
     radio_usb_suspended = true;
-    advance_ms(2);
+    advance_ms(FRAME_LIMIT_MS + 1);
+    assert(z_matches_base() || z_dark()); // the cue ends on the next frame
+    advance_ms(320);
     assert(spi_power[0] == 0 && spi_power[1] == 0);
     (void)power_on_writes();
     uint32_t woke = 0;
@@ -1016,7 +1034,7 @@ static void scenario_radio_release_envelope(void) {
     t = trace_release(800);
     assert(now_ms < 1000); // the release crossed the wrap
     assert(t.first_light[0] >= 200u * MAX_CURRENT);
-    assert(t.dark_from >= RELEASE_FADE_MS - RADIO_FRAME_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
+    assert(t.dark_from >= RELEASE_FADE_MS - CURVE_DARK_EARLY_MS && t.dark_from <= RELEASE_FADE_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     assert(t.base_from <= RELEASE_FADE_MS + RELEASE_RETURN_MS + RADIO_FRAME_MS + FRAME_LIMIT_MS);
     check_spi_matches_driver();
 }

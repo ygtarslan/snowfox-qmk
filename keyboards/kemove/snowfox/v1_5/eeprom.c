@@ -6,6 +6,8 @@
 #include "eeprom_fault.h"
 #include "bootloader.h"
 #include "util.h"
+#include "watchdog.h"
+#include "eeprom_writes.h"
 
 enum {
     EEPROM_BASE = 2048,
@@ -18,7 +20,11 @@ _Static_assert(EEPROM_SIZE % EEPROM_PAGE_BYTES == 0, "Settings must occupy whole
 _Static_assert(EEPROM_BASE + EEPROM_SIZE <= 4096 - 64, "Settings must stay out of reserved EEPROM");
 
 typedef void (*iap_fn_t)(uint32_t *, uint32_t *);
+#ifndef SNOWFOX_IAP_ENTRY // Host tests substitute the ROM entry point.
+#    define SNOWFOX_IAP_ENTRY ((iap_fn_t)0x1FFF1FF1u)
+#endif
 
+uint16_t    snowfox_eeprom_writes;
 static bool eeprom_fault;
 static bool startup_complete;
 
@@ -34,9 +40,16 @@ static bool eeprom_transfer_once(uint32_t command, size_t offset, void *ram, siz
     uint32_t arguments[5] = {command, EEPROM_BASE + offset, (uintptr_t)ram, length, CPU_CLOCK / 1000u};
     uint32_t result[4] = {0};
 
+    // A factory reset or a VIA reset writes for seconds. Reads stay unfed so a
+    // loop that only reads settings cannot hide from the watchdog.
+    if (command == IAP_WRITE_EEPROM) {
+        snowfox_watchdog_feed();
+        ++snowfox_eeprom_writes;
+    }
+
     const uint32_t interrupt_state = __get_PRIMASK();
     __disable_irq();
-    ((iap_fn_t)0x1FFF1FF1u)(arguments, result);
+    SNOWFOX_IAP_ENTRY(arguments, result);
     __set_PRIMASK(interrupt_state);
 
     return result[0] == 0;

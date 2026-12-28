@@ -170,6 +170,7 @@ typedef struct {
 #ifdef USB_IN_TRACKED_TRANSFERS
     uint16_t tx_epoch;
     uint16_t tx_completed;
+    bool     tx_stale; // a timed-out transfer is still in the controller
 #endif
     USB_REPORT_STORAGE_CONST usb_report_storage_t *report_storage;
 } usb_endpoint_in_t;

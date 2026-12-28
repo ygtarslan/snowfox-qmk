@@ -47,30 +47,32 @@ class BudgetArithmeticTests(unittest.TestCase):
         cls.root = check.repo_root()
         cls.budget = check.load_budget(cls.root)
         cls.via = cls.budget["targets"]["kemove/snowfox/v1_5:via"]
+        cls.flash = cls.via["flash_baseline"]
+        cls.free = cls.via["ram_free_baseline"]
 
     def test_ram_at_baseline_passes(self):
-        failures, _ = check.evaluate(synthetic_facts(52200, 520), self.via)
+        failures, _ = check.evaluate(synthetic_facts(self.flash, self.free), self.via)
         self.assertEqual(failures, [])
 
     def test_ram_one_byte_below_baseline_fails(self):
-        failures, _ = check.evaluate(synthetic_facts(52200, 519), self.via)
+        failures, _ = check.evaluate(synthetic_facts(self.flash, self.free - 1), self.via)
         self.assertEqual([f["code"] for f in failures], ["ram-below-baseline"])
 
     def test_ram_overflow_fails(self):
-        failures, _ = check.evaluate(synthetic_facts(52200, -1), self.via)
+        failures, _ = check.evaluate(synthetic_facts(self.flash, -1), self.via)
         self.assertEqual([f["code"] for f in failures], ["ram-overflow"])
 
     def test_flash_at_limit_passes_with_growth_flag(self):
-        failures, flags = check.evaluate(synthetic_facts(57344, 520), self.via)
+        failures, flags = check.evaluate(synthetic_facts(57344, self.free), self.via)
         self.assertEqual(failures, [])
         self.assertIn("flash-growth", [f["code"] for f in flags])
 
     def test_flash_one_byte_over_limit_fails(self):
-        failures, _ = check.evaluate(synthetic_facts(57345, 520), self.via)
+        failures, _ = check.evaluate(synthetic_facts(57345, self.free), self.via)
         self.assertIn("flash-overflow", [f["code"] for f in failures])
 
     def test_region_mismatch_fails(self):
-        facts = synthetic_facts(52200, 520, flash_region=65536)
+        facts = synthetic_facts(self.flash, self.free, flash_region=65536)
         failures, _ = check.evaluate(facts, self.via)
         self.assertIn("flash-region-mismatch", [f["code"] for f in failures])
 
@@ -94,6 +96,15 @@ class BudgetArithmeticTests(unittest.TestCase):
                 json.dumps({"version": 99, "targets": {}}))
             with self.assertRaises(check.CheckError):
                 check.load_budget(fake_root)
+
+    def test_unapplied_dependency_patch_fails(self):
+        states = {"a.patch": "applied", "b.patch": "not-applied",
+                  "c.patch": "missing-patch-file"}
+        failures = check.patch_failures(states)
+        self.assertEqual([f["code"] for f in failures], ["dependency-patch"] * 2)
+        self.assertIn("b.patch", failures[0]["message"])
+        self.assertIn("c.patch", failures[1]["message"])
+        self.assertEqual(check.patch_failures({"a.patch": "applied"}), [])
 
     def test_native_test_discovery_includes_warning_test(self):
         names = [p.name for p in check.discover_native_tests(self.root)]
@@ -165,24 +176,26 @@ class FixtureImageTests(unittest.TestCase):
         cls.budget = check.load_budget(cls.root)
         cls.via_entry = cls.budget["targets"]["kemove/snowfox/v1_5:via"]
         cls.default_entry = cls.budget["targets"]["kemove/snowfox/v1_5:default"]
+        cls.free = cls.via_entry["ram_free_baseline"]
+        cls.default_free = cls.default_entry["ram_free_baseline"]
         cls.work = tempfile.TemporaryDirectory(prefix="snowfox-fixtures-")
         work = Path(cls.work.name)
-        cls.via_ok = fixtures.build_fixture(work, cls.toolchain, via=True, ram_free=520)
+        cls.via_ok = fixtures.build_fixture(work, cls.toolchain, via=True, ram_free=cls.free)
         cls.default_ok = fixtures.build_fixture(work, cls.toolchain, via=False,
-                                                ram_free=1048)
+                                                ram_free=cls.default_free)
         cls.ram_under = fixtures.build_fixture(work, cls.toolchain, via=True,
-                                               ram_free=519)
+                                               ram_free=cls.free - 1)
         cls.flash_exact = fixtures.build_fixture(work, cls.toolchain, via=True,
-                                                 ram_free=520, flash_bytes=57344)
+                                                 ram_free=cls.free, flash_bytes=57344)
         cls.flash_over = fixtures.build_fixture(work, cls.toolchain, via=True,
-                                                ram_free=520, flash_bytes=57345,
+                                                ram_free=cls.free, flash_bytes=57345,
                                                 flash_region=65536)
         cls.no_free_symbol = fixtures.build_fixture(work, cls.toolchain, via=True,
                                                     omit=("__ram0_free__",))
         cls.no_systick_size = fixtures.build_fixture(work, cls.toolchain, via=True,
                                                      omit=("SysTick_Handler",))
         cls.gapped = fixtures.build_fixture(work, cls.toolchain, via=True,
-                                            ram_free=520, bss_gap=4)
+                                            ram_free=cls.free, bss_gap=4)
 
     @classmethod
     def tearDownClass(cls):
@@ -200,7 +213,7 @@ class FixtureImageTests(unittest.TestCase):
         result = self.image_check(self.via_ok, via=True)
         self.assertTrue(result["passed"], result["output"])
         facts = self.analyze(self.via_ok)
-        self.assertEqual(facts["ram"]["free"], 520)
+        self.assertEqual(facts["ram"]["free"], self.free)
         self.assertEqual(facts["ram"]["data"], fixtures.DATA_BYTES)
         failures, _ = check.evaluate(facts, self.via_entry)
         self.assertEqual(failures, [])
@@ -209,7 +222,7 @@ class FixtureImageTests(unittest.TestCase):
         result = self.image_check(self.default_ok, via=False)
         self.assertTrue(result["passed"], result["output"])
         facts = self.analyze(self.default_ok)
-        self.assertEqual(facts["ram"]["free"], 1048)
+        self.assertEqual(facts["ram"]["free"], self.default_free)
         failures, _ = check.evaluate(facts, self.default_entry)
         self.assertEqual(failures, [])
 
@@ -223,7 +236,7 @@ class FixtureImageTests(unittest.TestCase):
         result = self.image_check(self.ram_under, via=True)
         self.assertTrue(result["passed"], result["output"])  # image itself is valid
         facts = self.analyze(self.ram_under)
-        self.assertEqual(facts["ram"]["free"], 519)
+        self.assertEqual(facts["ram"]["free"], self.free - 1)
         failures, _ = check.evaluate(facts, self.via_entry)
         self.assertEqual([f["code"] for f in failures], ["ram-below-baseline"])
 
@@ -281,7 +294,7 @@ class FixtureImageTests(unittest.TestCase):
         facts = self.analyze(self.gapped)
         gaps = facts["ram"]["alignment_gaps"]
         self.assertEqual(sum(g["bytes"] for g in gaps), 4)
-        self.assertEqual(facts["ram"]["free"], 516)
+        self.assertEqual(facts["ram"]["free"], self.free - 4)
         ledger = (sum(s["bytes"] for s in facts["ram"]["segments"])
                   + sum(g["bytes"] for g in gaps) + facts["ram"]["free"])
         self.assertEqual(ledger, facts["ram"]["region_bytes"])

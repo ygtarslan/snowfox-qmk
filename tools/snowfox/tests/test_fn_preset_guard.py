@@ -61,6 +61,7 @@ class FnPresetGuardTests(unittest.TestCase):
         self.assertIn("retry-classic writes=142 fn_diff=142 nonfn_diff=0", out)
         # A real pending tap (buffered release) blocks the apply.
         self.assertIn("pending-tap reply=ff writes=0 pending=1", out)
+        self.assertIn("oversized-bulk refused=4 writes=0", out)
         # Negative control within the harness: unguarded direct apply strands Shift.
         self.assertIn("unguarded-apply press=00e1 release=0035", out)
 

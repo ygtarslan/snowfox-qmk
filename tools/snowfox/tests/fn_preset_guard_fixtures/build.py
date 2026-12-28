@@ -108,10 +108,10 @@ static inline uint8_t scale8(uint8_t a, uint8_t b) { return ((uint16_t)a * (b + 
 ''')
 
     s = (b / "eeprom.c").read_text()
-    assert s.count('((iap_fn_t)0x1FFF1FF1u)(arguments, result);') == 1
+    assert s.count('    SNOWFOX_IAP_ENTRY(arguments, result);') == 1
     s += '\nvoid test_simulate_restart(void) { eeprom_fault = startup_complete = false; }\n'
     put("eeprom_native.c", s.replace('uint32_t arguments[5]', 'uintptr_t arguments[5]')
-        .replace('((iap_fn_t)0x1FFF1FF1u)(arguments, result);', 'fake_iap(arguments, result);'))
+        .replace('    SNOWFOX_IAP_ENTRY(arguments, result);', '    fake_iap(arguments, result);'))
 
     put("board.h", '''#pragma once
 #include <string.h>
@@ -162,13 +162,22 @@ void keyboard_post_init_kb(void);
     put('startup.c', st)
     put('board_actions.c', '''#include "quantum.h"
 #include "snowfox.h"
+#include "watchdog.h"
 #include "battery.h"
 #include "radio.h"
 void keyboard_post_init_user(void);
 bool process_record_user(uint16_t code, keyrecord_t *record);
 void snowfox_rgb_idle_load(void);
-#define FACTORY_RESET_HOLD_MS 3000
-''' + snippet(b / 'v1_5.c', 'bool process_record_kb(', 'void mcu_reset(void)'))
+// Lighting cues are outside this harness.
+void snowfox_lighting_hold_begin(uint8_t row, uint8_t col, snowfox_hold_t kind) { (void)row; (void)col; (void)kind; }
+void snowfox_lighting_hold_end(void) {}
+void snowfox_lighting_show_status(void) {}
+void snowfox_lighting_cue_match(bool match) { (void)match; }
+bool snowfox_lighting_cue_matches(void) { return false; }
+// The hardware watchdog is outside this harness.
+void snowfox_watchdog_start(void) {}
+void snowfox_watchdog_feed(void) {}
+''' + snippet(b / 'v1_5.c', 'static void hold_cue_begin(', 'void mcu_reset(void)'))
     put('aux_persistence.c', '''#include "quantum.h"
 #include "debug.h"
 rgb_config_t rgb_matrix_config;

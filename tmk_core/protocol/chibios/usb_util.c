@@ -22,6 +22,6 @@ void usb_disconnect(void) {
     usbStop(&USB_DRIVER);
 }
 
-bool usb_connected_state(void) {
+__attribute__((weak)) bool usb_connected_state(void) {
     return usbGetDriverStateI(&USB_DRIVER) == USB_ACTIVE;
 }

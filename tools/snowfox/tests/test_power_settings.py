@@ -34,13 +34,14 @@ KNOWN_CONTENT_IDS = {
     "snowfox_usb_profile", "snowfox_bt1_profile", "snowfox_bt2_profile",
     "snowfox_bt3_profile", "snowfox_fn_layout_status",
     "snowfox_fn_apply_classic", "snowfox_fn_apply_enhanced",
+    "snowfox_indicator_brightness",
 }
 # Channel-0 value IDs handled by via_board.c (0x36 covers hosts 0..3).
 KNOWN_VALUE_IDS = {0x30, 0x31, 0x32, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
-                   0x3A, 0x41, 0x42, 0x43, 0x44}
+                   0x3A, 0x41, 0x42, 0x43, 0x44, 0x45}
 # Persistent board settings covered by the Phase 15 backup analysis
 # (v0.9.5 snapshot IDs plus keymap/macros/layout/RGB).
-PERSISTENT_BOARD_IDS = {0x31, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x41}
+PERSISTENT_BOARD_IDS = {0x31, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x41, 0x45}
 KEYMAP_ONLY_IDS = {0x42, 0x43, 0x44}
 
 
@@ -135,8 +136,9 @@ class CompileTimeOnlyStorageTests(unittest.TestCase):
         self.assertEqual(parse_hex_define(text, "SNOWFOX_VIA_SETTINGS"), 0x53460000)
         self.assertEqual(parse_hex_define(text, "SNOWFOX_HOST_PROFILES_BITS"), 0xFF)
         self.assertIn("(settings & 0xffff0000u) == SNOWFOX_VIA_SETTINGS", text)
-        # Bits 11..15 are preserved by writers but reserved (Phase 15): no
-        # new mask may claim them without a signature decision.
+        # Bit 11 is the indicator brightness choice. Bits 12..15 stay reserved
+        # (preserved by writers); a new mask needs a signature decision.
+        self.assertIn("#    define SNOWFOX_CUE_MATCH_BIT (1u << 11)", text)
         defines = set(re.findall(r"#\s*define\s+(SNOWFOX_\w+)", text))
         self.assertEqual(defines, {
             "SNOWFOX_RADIO_SETTINGS", "SNOWFOX_RADIO_SELECTION_BITS",
@@ -146,6 +148,7 @@ class CompileTimeOnlyStorageTests(unittest.TestCase):
             "SNOWFOX_SETTINGS_BITS", "SNOWFOX_VIA_SETTINGS",
             "SNOWFOX_HOST_PROFILES_BITS", "SNOWFOX_LABEL_MIGRATION_SHIFT",
             "SNOWFOX_LABEL_MIGRATION_BITS", "SNOWFOX_HOST_PROFILE_COUNT",
+            "SNOWFOX_CUE_MATCH_BIT", "SNOWFOX_FACTORY_RESET_HOLD_MS", "SNOWFOX_UPDATE_HOLD_MS", "SNOWFOX_PAIR_HOLD_MS",
         })
 
 
@@ -181,9 +184,9 @@ class PowerMenuContractTests(unittest.TestCase):
         text = CONFIG_H.read_text()
         self.assertEqual(parse_hex_define(text, "VIA_EEPROM_SIGNATURE"), 0x534601)
         version = re.search(r"#\s*define\s+VIA_FIRMWARE_VERSION\s+(\d+)u?", text)
-        self.assertEqual(int(version.group(1)), 2)
-        # No new control means no gate bump; old firmware keeps hiding the
-        # >=2 group and returns id_unhandled for 0x42..0x44 (Phase 15.1).
+        self.assertEqual(int(version.group(1)), 3)
+        # Gate 3 hides Indicator brightness on older firmware; the signature
+        # is unchanged, so rollback keeps keymaps and settings.
         self.assertEqual(parse_custom_value_ids(VIA_BOARD.read_text()) - KNOWN_VALUE_IDS, set())
 
     def test_backup_surface_unchanged(self):

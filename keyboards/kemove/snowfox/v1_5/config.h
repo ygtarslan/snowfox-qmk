@@ -8,13 +8,18 @@
 // Bump only when the persistent VIA layout changes.
 #define VIA_EEPROM_SIGNATURE 0x534601u
 // Bumped to 2 for the Fn Layout controls (status + explicit Classic/Enhanced
-// apply). The definition gates them on {id_firmware_version} >= 2 so older
-// firmware hides them; the EEPROM signature above is unchanged.
-#define VIA_FIRMWARE_VERSION 2u
+// apply) and to 3 for Indicator brightness. The definition gates each on
+// {id_firmware_version} so older firmware hides them; the EEPROM signature
+// above is unchanged.
+#define VIA_FIRMWARE_VERSION 3u
 
 #define RAW_IN_CAPACITY 2
 #define RAW_OUT_CAPACITY 2
 #define SHARED_IN_CAPACITY 2
+
+// Force Quit (Cmd+Option+Esc) and Task Manager (Ctrl+Shift+Esc) must send Esc.
+#define GRAVE_ESC_ALT_OVERRIDE
+#define GRAVE_ESC_CTRL_OVERRIDE
 
 #define RGB_MATRIX_KEYPRESSES
 #define RGB_MATRIX_LED_PROCESS_LIMIT 12

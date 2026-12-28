@@ -28,6 +28,7 @@ enum {
     FN_LAYOUT_STATUS = 0x42,
     FN_APPLY_CLASSIC = 0x43,
     FN_APPLY_ENHANCED = 0x44,
+    INDICATOR_BRIGHTNESS = 0x45,
 };
 
 #define FN_MIGRATION_KEEP_F_ROW 0x53464D00u
@@ -295,6 +296,29 @@ static void migrate_via_labels(void) {
     eeconfig_update_user(base | (LABELS_READY << SNOWFOX_LABEL_MIGRATION_SHIFT));
 }
 
+#ifdef RGB_MATRIX_ENABLE
+void snowfox_cue_match_load(void) {
+    snowfox_lighting_cue_match(snowfox_via_settings() & SNOWFOX_CUE_MATCH_BIT);
+}
+
+static bool cue_match_save(void) {
+    const uint32_t previous = snowfox_via_settings();
+    const uint32_t next = snowfox_lighting_cue_matches() ? previous | SNOWFOX_CUE_MATCH_BIT :
+                                                           previous & ~SNOWFOX_CUE_MATCH_BIT;
+    if (next != eeconfig_read_user()) {
+        eeconfig_update_user(next);
+    }
+    return eeconfig_read_user() == next;
+}
+#endif
+
+// The user word's label stage is written only after the profile migration (or a
+// reset), so it proves the layers were already rearranged.
+static bool layers_already_migrated(void) {
+    const uint32_t settings = eeconfig_read_user();
+    return (settings & 0xffff0000u) == SNOWFOX_VIA_SETTINGS && (settings & SNOWFOX_LABEL_MIGRATION_BITS);
+}
+
 // Set only when via_init_kb positively identifies virgin storage (invalid VIA
 // signature AND every settings byte verified erased with successful reads).
 // Consumed once by eeconfig_init_kb after QMK has seeded the compiled defaults.
@@ -323,6 +347,13 @@ void via_init_kb(void) {
         return;
     }
     if (snowfox_settings_valid(settings) && (settings & SNOWFOX_PROFILE_READY)) {
+        migrate_via_labels();
+        return;
+    }
+    if (layers_already_migrated()) {
+        // A damaged or newer settings word must not move saved layers again.
+        // Keep the keymap and repair only the board preferences.
+        eeconfig_update_kb(SNOWFOX_RADIO_SETTINGS | SNOWFOX_GAUGE_READY | SNOWFOX_PROFILE_READY);
         migrate_via_labels();
         return;
     }
@@ -473,6 +504,10 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
             data[3] = snowfox_rgb_idle_get();
             return;
         }
+        if (data[2] == INDICATOR_BRIGHTNESS) {
+            data[3] = snowfox_lighting_cue_matches();
+            return;
+        }
 #endif
 #ifdef BLUETOOTH_ENABLE
         if (data[2] == RADIO_STATUS) {
@@ -500,8 +535,17 @@ void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
         }
         return;
     }
+    if (data[0] == id_custom_set_value && data[2] == INDICATOR_BRIGHTNESS) {
+        if (data[3] > 1) {
+            data[0] = id_unhandled;
+        } else {
+            snowfox_lighting_cue_match(data[3]);
+        }
+        return;
+    }
     if (data[0] == id_custom_save) {
-        if (!snowfox_rgb_idle_save()) {
+        const bool idle_saved = snowfox_rgb_idle_save();
+        if (!cue_match_save() || !idle_saved) {
             data[0] = id_unhandled;
         }
         return;

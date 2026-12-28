@@ -229,6 +229,10 @@ bool snowfox_rgb_idle_set(uint8_t choice) {
     return true;
 }
 
+static bool h_cue_match;
+void snowfox_lighting_cue_match(bool match) { h_cue_match = match; }
+bool snowfox_lighting_cue_matches(void) { return h_cue_match; }
+
 bool snowfox_rgb_idle_save(void) {
     H.rgb_idle_save_calls++;
     if (H.rgb_save_fail) {
@@ -1376,6 +1380,7 @@ static int sc_menu_refresh(const char *enhanced) {
         H_RADIO_STATUS, H_RADIO_SLOT, H_RADIO_PAIR, H_RADIO_CONNECT, H_RADIO_DISCONNECT,
         H_HOST_PROFILE_USB, H_HOST_PROFILE_USB + 1, H_HOST_PROFILE_USB + 2, H_HOST_PROFILE_USB + 3,
         H_USB_ROLLOVER, H_RGB_IDLE, H_FN_STATUS, H_FN_APPLY_CLASSIC, H_FN_APPLY_ENHANCED,
+        0x45, // indicator brightness
     };
     int ok = 1;
     unsigned gets = 0;
@@ -1435,6 +1440,55 @@ static int sc_edit_reboot(const char *enhanced) {
     return 0;
 }
 
+/* A migrated keymap whose board settings word was damaged (interrupted write,
+ * or a newer firmware's extra bit). Booting must not migrate it again. */
+static int sc_damaged_word(const char *enhanced, int mode, uint32_t labels) {
+    static const uint32_t words[] = {0x00000000u, 0xFFFFFFFFu, 0x53465000u, 0x53460029u, 0x53465229u};
+    if (mode < 0 || mode >= (int)(sizeof(words) / sizeof(words[0]))) return 2;
+    h_reset();
+    H.via_valid = true; H.eeprom_erased = false;
+    H.kb = words[mode];
+    H.user = SNOWFOX_VIA_SETTINGS | (labels << SNOWFOX_LABEL_MIGRATION_SHIFT) | 0x09u;
+    if (enhanced && h_load_raw_default(enhanced)) return 2;
+    h_seed_from_raw();
+    H.dyn_attempts = 0; H.kb_writes = 0; H.user_writes = 0;
+    via_init_kb();
+    printf("{");
+    h_dump_common();
+    printf("}\n");
+    return 0;
+}
+
+/* Indicator brightness: RAM until SAVE, user bit 11 only, loaded at boot. */
+static int sc_brightness(void) {
+    h_reset();
+    H.kb = SNOWFOX_RADIO_SETTINGS | SNOWFOX_GAUGE_READY | SNOWFOX_PROFILE_READY;
+    H.user = SNOWFOX_VIA_SETTINGS | (5u << SNOWFOX_LABEL_MIGRATION_SHIFT) | 0x09u;
+    const uint32_t before = H.user;
+    uint8_t set[32] = {id_custom_set_value, id_custom_channel, 0x45, 1};
+    via_custom_value_command_kb(set, 32);
+    CHECK(set[0] == id_custom_set_value && h_cue_match && H.user == before);
+    uint8_t bad[32] = {id_custom_set_value, id_custom_channel, 0x45, 2};
+    via_custom_value_command_kb(bad, 32);
+    CHECK(bad[0] == id_unhandled && h_cue_match);
+    uint8_t save[32] = {id_custom_save, id_custom_channel, 0x45, 0};
+    H.user_writes = 0;
+    via_custom_value_command_kb(save, 32);
+    CHECK(save[0] == id_custom_save && H.user == (before | SNOWFOX_CUE_MATCH_BIT) && H.user_writes == 1);
+    via_custom_value_command_kb(save, 32);
+    CHECK(H.user_writes == 1); // unchanged: no write
+    h_cue_match = false;
+    snowfox_cue_match_load();
+    CHECK(h_cue_match);
+    uint8_t get[32] = {id_custom_get_value, id_custom_channel, 0x45, 0};
+    via_custom_value_command_kb(get, 32);
+    CHECK(get[3] == 1);
+    CHECK(snowfox_host_profile_set(1, 2));
+    CHECK(H.user & SNOWFOX_CUE_MATCH_BIT); // host layout writes keep it
+    printf("{\"ok\":true}\n");
+    return 0;
+}
+
 static int preset_cli(int argc, char **argv) {
     if (argc < 1) {
         fprintf(stderr, "preset requires a scenario name\n");
@@ -1470,6 +1524,8 @@ static int preset_cli(int argc, char **argv) {
     if (!strcmp(scenario, "invalid_not_fresh")) return sc_invalid_not_fresh(enhanced);
     if (!strcmp(scenario, "upgrade_retain")) return sc_upgrade_retain(enhanced, custom, pre_classic);
     if (!strcmp(scenario, "legacy_no_preset")) return sc_legacy_no_preset(enhanced);
+    if (!strcmp(scenario, "brightness")) return sc_brightness();
+    if (!strcmp(scenario, "damaged_word")) return sc_damaged_word(enhanced, mode, reapply ? 1u : 5u);
     if (!strcmp(scenario, "apply")) return sc_apply(enhanced, id, pre_classic, fail, partial, reapply);
     if (!strcmp(scenario, "status")) return sc_status(enhanced, mode);
     if (!strcmp(scenario, "noop")) return sc_noop(enhanced);

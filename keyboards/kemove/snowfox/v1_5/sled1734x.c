@@ -52,6 +52,8 @@ static uint8_t enabled_channels[CHIP_COUNT][CHANNELS_PER_CHIP / 8];
 static uint8_t current[CHIP_COUNT];
 static uint8_t tint_color[3];
 static uint8_t tint_opacity;
+static uint8_t base_level = UINT8_MAX;
+static uint8_t cue_scale = UINT8_MAX;
 static bool usb_sweep_active;
 static uint16_t usb_sweep_elapsed;
 static struct {
@@ -187,6 +189,25 @@ void snowfox_lighting_set_tint(uint8_t red, uint8_t green, uint8_t blue, uint8_t
     }
 }
 
+void snowfox_lighting_set_base_level(uint8_t level) {
+    if (base_level != level) {
+        base_level = level;
+        flush_pending = true;
+    }
+}
+
+void snowfox_lighting_set_cue_scale(uint8_t scale) {
+    if (cue_scale != scale) {
+        cue_scale = scale;
+        flush_pending = true;
+    }
+}
+
+static rgb_t scaled_cue(rgb_t color) {
+    return (rgb_t){snowfox_lighting_scale(color.r, cue_scale), snowfox_lighting_scale(color.g, cue_scale),
+                   snowfox_lighting_scale(color.b, cue_scale)};
+}
+
 void snowfox_lighting_set_indicator_background(snowfox_indicator_t slot, uint8_t level) {
     if (indicator[slot].background != level) {
         indicator[slot].background = level;
@@ -208,6 +229,7 @@ enum {
     SWEEP_LAST_PEAK = SWEEP_FIRST_PEAK + 2 * SWEEP_PASS_MS + SWEEP_TURN_MS,
     SWEEP_END_MS = SWEEP_LAST_PEAK + SWEEP_PEAK_HALF_MS + SWEEP_TAIL_MS,
     SWEEP_BACKGROUND_RETURN_MS = 96,
+    SWEEP_WHITE = 128, // per channel; white keeps the sweep apart from red alerts
 };
 
 bool snowfox_lighting_set_usb_sweep(bool wired, uint16_t elapsed) {
@@ -224,10 +246,10 @@ static uint8_t usb_sweep_pulse(uint16_t peak) {
     const int16_t since_peak = (int16_t)usb_sweep_elapsed - (int16_t)peak;
     if (since_peak < -SWEEP_PEAK_HALF_MS) {
         const uint16_t before = MIN(SWEEP_RISE_MS, -since_peak - SWEEP_PEAK_HALF_MS);
-        return snowfox_lighting_ease((SWEEP_RISE_MS - before) * UINT8_MAX / SWEEP_RISE_MS);
+        return snowfox_cue_curve((SWEEP_RISE_MS - before) * UINT8_MAX / SWEEP_RISE_MS);
     }
     const uint16_t after = MIN(SWEEP_TAIL_MS, MAX(0, since_peak - SWEEP_PEAK_HALF_MS));
-    return snowfox_lighting_ease((SWEEP_TAIL_MS - after) * UINT8_MAX / SWEEP_TAIL_MS);
+    return snowfox_cue_curve((SWEEP_TAIL_MS - after) * UINT8_MAX / SWEEP_TAIL_MS);
 }
 
 static uint8_t usb_sweep_background(void) {
@@ -236,14 +258,14 @@ static uint8_t usb_sweep_background(void) {
     }
     if (usb_sweep_elapsed < SWEEP_FIRST_PEAK) {
         const uint16_t elapsed = MAX(0, (int16_t)usb_sweep_elapsed - SWEEP_DARK_MS);
-        return snowfox_lighting_ease((SWEEP_FIRST_PEAK - SWEEP_DARK_MS - elapsed) * UINT8_MAX /
-                                   (SWEEP_FIRST_PEAK - SWEEP_DARK_MS));
+        return snowfox_cue_curve((SWEEP_FIRST_PEAK - SWEEP_DARK_MS - elapsed) * UINT8_MAX /
+                                 (SWEEP_FIRST_PEAK - SWEEP_DARK_MS));
     }
     const uint16_t restore = MAX(0, (int16_t)usb_sweep_elapsed - (SWEEP_END_MS - SWEEP_BACKGROUND_RETURN_MS));
-    return snowfox_lighting_ease(restore * UINT8_MAX / SWEEP_BACKGROUND_RETURN_MS);
+    return snowfox_cue_curve(restore * UINT8_MAX / SWEEP_BACKGROUND_RETURN_MS);
 }
 
-static void usb_sweep_pixels(uint8_t chip, uint8_t *red, uint8_t *mask) {
+static void usb_sweep_pixels(uint8_t chip, uint8_t *white, uint8_t *mask) {
     for (uint8_t led = 0; led < RGB_MATRIX_LED_COUNT; ++led) {
         const led_point_t point = g_led_config.point[led];
         const uint8_t channel = red_channel[led];
@@ -257,7 +279,7 @@ static void usb_sweep_pixels(uint8_t chip, uint8_t *red, uint8_t *mask) {
                                 (SWEEP_RIGHT_EDGE - SWEEP_LEFT_EDGE);
         const uint8_t outgoing = usb_sweep_pulse(SWEEP_FIRST_PEAK + travel);
         const uint8_t returning = usb_sweep_pulse(SWEEP_LAST_PEAK - travel);
-        red[key] = MAX(outgoing, returning);
+        white[key] = snowfox_lighting_scale(snowfox_lighting_scale(MAX(outgoing, returning), SWEEP_WHITE), cue_scale);
         mask[key / 8] |= 1u << (key % 8);
     }
 }
@@ -314,10 +336,10 @@ static void lighting_flush(void) {
         // The driver shares one current setting per chip. PWM compensates the other LEDs on that chip.
         uint8_t units = usb_sweep_active ? MAX_CURRENT : backlight_current;
         uint8_t untinted[CHANNELS_PER_CHIP / 8] = {0};
-        uint8_t sweep_red[KEYS_PER_CHIP];
+        uint8_t sweep_white[KEYS_PER_CHIP];
         uint8_t sweep_mask[KEYS_PER_CHIP / 8] = {0};
         if (usb_sweep_active) {
-            usb_sweep_pixels(chip, sweep_red, sweep_mask);
+            usb_sweep_pixels(chip, sweep_white, sweep_mask);
         }
         uint8_t restoring[SNOWFOX_INDICATOR_COUNT];
         uint8_t restore_count = 0;
@@ -329,7 +351,7 @@ static void lighting_flush(void) {
             if (indicator[slot].background) {
                 // A partly restored key may also carry a cue colour added on top.
                 // Every existing release passes black here, so its frames are unchanged.
-                const rgb_t added = indicator[slot].color;
+                const rgb_t added = scaled_cue(indicator[slot].color);
                 if (added.r || added.g || added.b) {
                     units = MAX_CURRENT;
                 }
@@ -337,7 +359,7 @@ static void lighting_flush(void) {
                 continue;
             }
             uint8_t *key = &pixel[chip][indicator[slot].channel];
-            const rgb_t color = indicator[slot].color;
+            const rgb_t color = scaled_cue(indicator[slot].color);
             saved[slot] = (rgb_t){key[0], key[12], key[24]};
             key[0] = color.r;
             key[12] = color.g;
@@ -362,6 +384,9 @@ static void lighting_flush(void) {
             const uint8_t bit = 1u << (channel % 8);
             // Dedicated indicators take precedence over both animated overlays.
             const bool is_indicator = untinted[channel / 8] & bit;
+            if (!is_indicator && base_level != UINT8_MAX) {
+                value = snowfox_lighting_scale(value, base_level);
+            }
 #if SNOWFOX_LOW_BATTERY_DIMMING
             // Cap only the background effect pixels; cue overlays and
             // indicators below keep their full contribution.
@@ -376,15 +401,14 @@ static void lighting_flush(void) {
             if (!is_indicator && usb_sweep_active) {
                 const uint8_t key = (channel / 36) * 12 + channel % 12;
                 if (sweep_mask[key / 8] & (1u << (key % 8))) {
-                    const uint8_t cue_red = channel % 36 < 12 ? sweep_red[key] : 0;
-                    value = MIN(UINT8_MAX, (value * sweep_background + 127) / UINT8_MAX + cue_red);
+                    value = MIN(UINT8_MAX, (value * sweep_background + 127) / UINT8_MAX + sweep_white[key]);
                 }
             }
             for (uint8_t i = 0; i < restore_count; ++i) {
                 const uint8_t slot = restoring[i];
                 const uint8_t key = indicator[slot].channel;
                 if (channel == key || channel == key + 12 || channel == key + 24) {
-                    const rgb_t added = indicator[slot].color;
+                    const rgb_t added = scaled_cue(indicator[slot].color);
                     const uint8_t extra = channel == key ? added.r : channel == key + 12 ? added.g : added.b;
                     value = MIN(UINT8_MAX, (value * indicator[slot].background + 127) / UINT8_MAX + extra);
                     break;

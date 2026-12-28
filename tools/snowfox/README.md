@@ -441,8 +441,7 @@ representative production-C vectors.
 
 `tools/snowfox/test_handoff_replay.c` is a deterministic native harness added
 to the same discovery as the warning tests, so `check.py` and
-`tests/test_check.py` run it automatically (37 passing scenarios plus one
-separately labelled known-failure trace). It compiles the real board sources
+`tests/test_check.py` run it automatically (47 scenarios). It compiles the real board sources
 `radio.c`, `profiles.c`, `matrix.c` and the real QMK
 `tmk_core/protocol/report.c` (with `VIA_ENABLE`, `NKRO_ENABLE` and
 `BLUETOOTH_ENABLE`, lighting excluded) against fake perimeter code in
@@ -1071,3 +1070,16 @@ generated `info_config.h` and built ELF descriptors; mismatches or invalid BCD
 values fail with a nonzero exit status. Tests in `tests/test_firmware_version.py`
 cover a second version (`1.2.3` <-> `0x0123`), mismatch failure, the CLI and
 the absence of a hard-coded version or fake version control in the definition.
+
+## Check on the real keyboard after every flash
+
+```sh
+python3 tools/snowfox/board_check.py
+```
+
+A firmware change is not done until this passes. The fake tests only know the
+hardware behaviour already written into them.
+
+When the board does something the tests did not expect, record it first and add
+it to the board model in `test_handoff_replay.c`, so the test fails before the
+fix. The `board_unplug_*` scenarios model what an unplug looks like here.

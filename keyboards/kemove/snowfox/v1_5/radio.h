@@ -27,6 +27,8 @@ bool snowfox_radio_light_automatic(void);
 const char *snowfox_radio_status(void);
 void snowfox_radio_keypress(void);
 bool snowfox_radio_usb_suspended(void);
+// Sends queued reports now. For a macro that is about to wait.
+void snowfox_radio_flush(void);
 bool snowfox_radio_switching_host(void);
 #ifdef EEPROM_DRIVER_FAULT_RECOVERY
 bool snowfox_radio_recovery_needs_confirmation(void);

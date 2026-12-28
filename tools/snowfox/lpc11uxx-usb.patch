@@ -1,5 +1,16 @@
+LPC11Uxx USB low level driver fixes for ChibiOS-Contrib 5a9ad82b6ba4.
+
+- NAK instead of stalling an inactive OUT endpoint, and report the highest
+  endpoint number as 4. Both follow the OpenKemove (milouk) port's
+  chibios-contrib-lpc11uxx-usb-fixes.patch.
+- Acknowledge only the interrupt flags that were read, drop endpoint flags
+  after a bus reset, and treat SETUP as an endpoint zero event.
+  Covered by tools/snowfox/test_usb_lld_isr.c.
+
+Remove once the dependency pin contains equivalent changes.
+
 diff --git a/os/hal/ports/LPC/LLD/USB/hal_usb_lld.c b/os/hal/ports/LPC/LLD/USB/hal_usb_lld.c
-index aeb38a4..4372215 100644
+index aeb38a4..260e613 100644
 --- a/os/hal/ports/LPC/LLD/USB/hal_usb_lld.c
 +++ b/os/hal/ports/LPC/LLD/USB/hal_usb_lld.c
 @@ -161,11 +161,8 @@ static size_t usb_packet_receive(USBDriver *usbp, usbep_t ep) {
@@ -12,22 +23,49 @@ index aeb38a4..4372215 100644
 -    }
    }
 +  /* An inactive OUT endpoint NAKs until the application rearms it. */
- 
+
    return n;
  }
+@@ -182,7 +179,7 @@ OSAL_IRQ_HANDLER(LPC_USB_IRQ_VECTOR) {
+   USBDriver *usbp = &USBD1;
+
+   uint32_t isr = (LPC_USB->INTSTAT & LPC_USB->INTEN);
+-  LPC_USB->INTSTAT &= 0xFFFFFFFF; // Clear Flags
++  LPC_USB->INTSTAT = isr; // Write-1-to-clear: only the flags handled below.
+   #define devstat   (LPC_USB->DEVCMDSTAT)
+
+   // SOF
+@@ -206,6 +203,7 @@ OSAL_IRQ_HANDLER(LPC_USB_IRQ_VECTOR) {
+     if (devstat & USB_DEVCMDSTAT_DRES_C) {
+       LPC_USB->DEVCMDSTAT |= USB_DEVCMDSTAT_DRES_C;
+       _usb_reset(usbp);
++      isr &= ~USB_INT_EP_ALL_INT; // Their endpoints no longer exist.
+     }
+   } // USB_INT_DEV_INT
+
+@@ -213,7 +211,8 @@ OSAL_IRQ_HANDLER(LPC_USB_IRQ_VECTOR) {
+   {
+     // EP0 OUT (Setup)
+     if (isr & (USB_INT_EPn_INT << (2 * ep))) {
+-      if (devstat & USB_DEVCMDSTAT_SETUP) {
++      // SETUP is a live register flag that only belongs to endpoint zero.
++      if (ep == 0 && (devstat & USB_DEVCMDSTAT_SETUP)) {
+         _usb_isr_invoke_setup_cb(usbp, ep);
+       } else {
+         // OUT endpoint, receive
 diff --git a/os/hal/ports/LPC/LLD/USB/hal_usb_lld.h b/os/hal/ports/LPC/LLD/USB/hal_usb_lld.h
 index 4cc3ee7..9d82c54 100644
 --- a/os/hal/ports/LPC/LLD/USB/hal_usb_lld.h
 +++ b/os/hal/ports/LPC/LLD/USB/hal_usb_lld.h
 @@ -32,9 +32,9 @@
  /*===========================================================================*/
- 
+
  /**
 - * @brief   Maximum endpoint address.
 + * @brief   Highest endpoint number; the controller also provides endpoint zero.
   */
 -#define USB_MAX_ENDPOINTS                   5
 +#define USB_MAX_ENDPOINTS                   4
- 
+
  /**
   * @brief   Status stage handling method.

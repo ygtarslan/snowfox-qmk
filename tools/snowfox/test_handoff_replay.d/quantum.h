@@ -30,6 +30,7 @@ uint32_t timer_read32(void);
 uint16_t timer_read(void);
 uint32_t timer_elapsed32(uint32_t timestamp);
 uint16_t timer_elapsed(uint16_t timestamp);
+void wait_ms(uint32_t ms);
 
 // ---------------------------------------------------------------------------
 // EEPROM and layers
@@ -129,3 +130,9 @@ void   sdStart(SerialDriver *driver, const SerialConfig *config);
 void   sdStop(SerialDriver *driver);
 void   chSysLock(void);
 void   chSysUnlock(void);
+
+typedef struct {
+    uint32_t INFO; // USB frame number
+} fake_lpc_usb_t;
+#define LPC_USB (&h_lpc_usb)
+#define usbGetDriverStateI(driver) ((driver)->state)

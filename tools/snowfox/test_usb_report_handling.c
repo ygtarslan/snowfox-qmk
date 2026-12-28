@@ -213,10 +213,16 @@ void usbStartReceiveI(USBDriver *usbp, usbep_t ep, uint8_t *buf, size_t n) {
     (void)buf;
     (void)n;
 }
+// What the controller actually holds: LPC copies the report into USB SRAM when
+// the transfer starts, so later queue writes cannot change it.
+static uint8_t h_wire[64];
+static size_t  h_wire_size;
+
 void usbStartTransmitI(USBDriver *usbp, usbep_t ep, const uint8_t *buf, size_t n) {
     usbp->transmitting |= (uint16_t)(1U << ep);
     usbp->epc[ep]->in_state->txsize = n;
-    (void)buf;
+    h_wire_size = n <= sizeof(h_wire) ? n : sizeof(h_wire);
+    memcpy(h_wire, buf, h_wire_size);
 }
 
 void ibqObjectInit(input_buffers_queue_t *ibqp, bool suspended, uint8_t *bp, size_t size, size_t n, bqnotify_t infy, void *link) {
@@ -622,6 +628,65 @@ static void test_shared_reports_keep_distinct_state(void) {
         CHECK(report_nkro.data[i] == 0);
     }
     CHECK(report_raw.data[0] == 0 && report_raw.length == RAW_EPSIZE);
+    CHECK(guards_intact());
+}
+
+// The host takes the transfer in flight: HAL clears the busy bit, then calls back.
+static void host_polls_shared(uint8_t *received) {
+    const usbep_t ep = usb_endpoints_in[USB_ENDPOINT_IN_SHARED].config.ep;
+    memcpy(received, h_wire, h_wire_size);
+    USBD1.transmitting &= (uint16_t)~(1U << ep);
+    usb_endpoint_in_tx_complete_cb(&USBD1, ep);
+}
+
+// A send timeout resets the queue while one report is still in the controller.
+// Its late completion must not release the newest report unsent (stuck key).
+static void test_timeout_does_not_lose_newest_report(void) {
+    setup_endpoints();
+    usb_endpoint_in_t *endpoint = &usb_endpoints_in[USB_ENDPOINT_IN_SHARED];
+    const usbep_t      ep       = endpoint->config.ep;
+    uint8_t press[9] = {REPORT_ID_KEYBOARD, 0, 0, 0x04};
+    uint8_t release[9] = {REPORT_ID_KEYBOARD};
+
+    CHECK(usb_endpoint_in_send(endpoint, press, sizeof(press), 100, false));
+    endpoint->obqueue.notify(&endpoint->obqueue); // press is now in flight
+    for (int i = 1; i < HAL_BUFFERS_TEST_SLOTS; ++i) {
+        press[3] = (uint8_t)(0x04 + i);
+        CHECK(usb_endpoint_in_send(endpoint, press, sizeof(press), 100, false));
+    }
+    // The host stops polling, the queue is full and the release times out.
+    CHECK(usb_endpoint_in_send(endpoint, release, sizeof(release), 100, false));
+    CHECK(usbGetTransmitStatusI(&USBD1, ep));
+
+    uint8_t received[9];
+    host_polls_shared(received); // the old press finally arrives
+    CHECK(received[3] == 0x04);
+    CHECK(usbGetTransmitStatusI(&USBD1, ep)); // the release was started
+    host_polls_shared(received);
+    CHECK(memcmp(received, release, sizeof(release)) == 0);
+    CHECK(obqIsEmptyI(&endpoint->obqueue));
+    CHECK(report_keyboard.data[3] == 0); // GET_REPORT shows the released state
+
+    // Configure and suspend cancel the transfer, so no completion is skipped.
+    for (int reset = 0; reset < 2; ++reset) {
+        CHECK(usb_endpoint_in_send(endpoint, press, sizeof(press), 100, false));
+        endpoint->obqueue.notify(&endpoint->obqueue);
+        for (int i = 1; i < HAL_BUFFERS_TEST_SLOTS; ++i) {
+            CHECK(usb_endpoint_in_send(endpoint, press, sizeof(press), 100, false));
+        }
+        CHECK(usb_endpoint_in_send(endpoint, release, sizeof(release), 100, false));
+        USBD1.transmitting = 0;
+        if (reset) {
+            usb_endpoint_in_suspend_cb(endpoint);
+            usb_endpoint_in_wakeup_cb(endpoint);
+        } else {
+            usb_endpoint_in_configure_cb(endpoint);
+        }
+        CHECK(usb_endpoint_in_send(endpoint, release, sizeof(release), 100, false));
+        endpoint->obqueue.notify(&endpoint->obqueue);
+        host_polls_shared(received);
+        CHECK(obqIsEmptyI(&endpoint->obqueue));
+    }
     CHECK(guards_intact());
 }
 
@@ -1243,6 +1308,7 @@ int main(void) {
     test_shared_reports_keep_distinct_state();
     test_transmit_completion_and_raw_reports();
     test_tracked_terminal_transfer();
+    test_timeout_does_not_lose_newest_report();
     test_get_report_rejects_undeclared_ids();
     test_callbacks_shared_and_raw();
     test_idle_rates_and_polling();

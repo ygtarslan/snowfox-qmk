@@ -15,6 +15,11 @@ sys.path.insert(0, str(TOOLS))
 import firmware_version as fv  # noqa: E402
 
 BOARD_JSON = REPO_ROOT / "keyboards/kemove/snowfox/v1_5/keyboard.json"
+# The release under test comes from the board metadata. The BCD form is checked
+# against an independent digit-wise encoding rather than the tool under test.
+RELEASE = json.loads(BOARD_JSON.read_text())["usb"]["device_version"]
+MAJOR, MINOR, PATCH = (int(part) for part in RELEASE.split("."))
+RELEASE_BCD = (MAJOR // 10 << 12) | (MAJOR % 10 << 8) | (MINOR << 4) | PATCH
 VIA_JSON = REPO_ROOT / "via-userspace/snowfox-v1.5.json"
 
 
@@ -67,10 +72,12 @@ def make_device_descriptor_elf(descriptor, symbol_name=b"DeviceDescriptor"):
 class FirmwareVersionTests(unittest.TestCase):
     def test_current_device_release_and_bcd_decode(self):
         result = fv.resolve(BOARD_JSON)
-        self.assertEqual(result["decoded"], "0.9.8")
-        self.assertEqual(result["bcd_device"], 0x0098)
-        self.assertEqual(result["bcd_device_hex"], "0x0098")
+        self.assertEqual(result["decoded"], RELEASE)
+        self.assertEqual(result["bcd_device"], RELEASE_BCD)
+        self.assertEqual(result["bcd_device_hex"], f"0x{RELEASE_BCD:04X}")
         self.assertEqual(fv.decode_bcd(0x0098), "0.9.8")
+        # A distributed build must never reuse the v0.9.8 stable number.
+        self.assertGreater(result["bcd_device"], 0x0098)
         self.assertTrue(result["read_only"])
         self.assertFalse(result["native_via_ui_verified"])
         self.assertIn("not verified offline", result["ui_limitation"])
@@ -122,7 +129,7 @@ class FirmwareVersionTests(unittest.TestCase):
             info = fv.read_elf_device_descriptor(elf)
             self.assertEqual(info["decoded"], "1.2.3")
             self.assertEqual(info["bcd_device"], 0x0123)
-            # Mismatch against the real keyboard.json release (0.9.8) fails.
+            # Mismatch against the real keyboard.json release fails.
             with self.assertRaises(fv.VersionError):
                 fv.resolve(BOARD_JSON, elfs=[elf])
             # Matching keyboard.json metadata verifies cleanly.
@@ -150,7 +157,8 @@ class FirmwareVersionTests(unittest.TestCase):
             [sys.executable, str(TOOLS / "firmware_version.py")],
             cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("Snowfox 61M firmware 0.9.8 (USB bcdDevice 0x0098)", proc.stdout)
+        self.assertIn(f"Snowfox 61M firmware {RELEASE} (USB bcdDevice 0x{RELEASE_BCD:04X})",
+                      proc.stdout)
         self.assertIn("UI limitation:", proc.stdout)
         with tempfile.TemporaryDirectory(prefix="snowfox-version-cli-") as tmp:
             work = Path(tmp)
@@ -182,7 +190,7 @@ class FirmwareVersionTests(unittest.TestCase):
 
     def test_via_definition_has_no_hardcoded_version_or_fake_control(self):
         raw = VIA_JSON.read_text()
-        self.assertNotIn("0.9.8", raw)
+        self.assertNotIn(RELEASE, raw)
         data = json.loads(raw)
         def walk(items):
             for item in items:

@@ -4,11 +4,21 @@ Independent QMK firmware for the **Kemove Snowfox 61M v1.5**. It supports wired 
 
 I wanted the Snowfox to feel like it had shipped with QMK. That meant thinking through what happens when I switch from a Mac to a Windows PC, reach for arrow keys on a 60% board, or need to check the battery with the backlight off. The shortcuts and status lights are built into the keyboard, so I can use them with VIA closed or over Bluetooth.
 
-## v0.10.0-rc.1
+## What is new on main (1.0.0)
 
-This source tag records the VIA build running on my Snowfox. Its full application readback matched the build, and the keyboard booted over USB. Both firmware images passed the offline checks. The new lighting cues, Windows and Bluetooth wake behavior, and VIA backup and restore still have hardware checks open. The USB device version still reads 0.9.8, so use the build hashes to tell the RC apart.
+The `main` branch holds 1.0.0, which I run on my own Snowfox. It has no release download yet, so [build it from source](#build).
 
-The downloads and flash instructions below are for **v0.9.8**. The [features guide](#features) covers the RC. [RC build and verification notes](SNOWFOX.md#v0100-rc1)
+- **Faster key presses.** A press is sent at once. Only the release waits for the switch to settle.
+- **Freeze restart.** A frozen keyboard restarts itself after about four seconds.
+- **Cable and Bluetooth.** After an unplug, typing moves to Bluetooth. This board cannot tell that from its power pin, so the firmware watches for the computer itself.
+- **Safer shortcuts.** Update mode needs a one second hold, so a slip cannot enter it.
+- **Bluetooth macros.** Long macros arrive whole.
+- **Lights.** Softer fades, hold cues for risky keys, a Win/Cmd lock light and an indicator brightness setting.
+- **Battery.** The processor naps after a second without typing when no computer is on the cable. The saving has not been measured.
+
+I have checked typing over USB and Bluetooth, repeated unplugging, VIA saving, update mode and waking a sleeping Mac. Windows, a real freeze restart, the full host-switching matrix and battery life are still unchecked. Details are in the [verification notes](SNOWFOX.md).
+
+The downloads below are older builds. The [features guide](#features) describes main.
 
 ## Before you install
 
@@ -17,7 +27,9 @@ Check the PCB revision before flashing. This release targets the **Snowfox 61M v
 - **Still on Kemove firmware?** Start with [First install from stock](#first-install-from-stock).
 - **Already using the v1.5 OpenKemove USB DFU bootloader?** You can update with the case closed. [Update over USB](#flash-with-fnb)
 
-## Download v0.9.8
+## Downloads
+
+### Stable: v0.9.8
 
 | Build | Choose it if you want | Download |
 | --- | --- | --- |
@@ -25,6 +37,15 @@ Check the PCB revision before flashing. This release targets the **Snowfox 61M v
 | VIA | The same built-in layout with VIA remapping and settings over USB | [VIA firmware](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.9.8/kemove_snowfox_v1_5_via.bin) |
 
 Both builds support USB, Bluetooth, RGB, and the battery gauge. [v0.9.8 release and changelog](https://github.com/ygtarslan/snowfox-qmk/releases/tag/v0.9.8)
+
+### Release candidate: v0.10.0-rc.1
+
+| Build | Download |
+| --- | --- |
+| Default | [RC Default firmware](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/kemove_snowfox_v1_5_default.bin) |
+| VIA | [RC VIA firmware](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/kemove_snowfox_v1_5_via.bin) · [Matching VIA JSON](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/snowfox-v1.5.json) |
+
+[Prerelease notes and SHA-256 checksums](https://github.com/ygtarslan/snowfox-qmk/releases/tag/v0.10.0-rc.1). It reports USB device version 0.9.8.
 
 ## First install from stock
 
@@ -39,7 +60,7 @@ Use this procedure with the v1.5 OpenKemove USB DFU bootloader already installed
 
 1. Download your chosen `.bin` and put it in the same folder as the updater script. Install PyUSB in your Python 3 environment with `python3 -m pip install pyusb` and install the native libusb library (`brew install libusb` on macOS with Homebrew). [Download `sfdfu.py`](https://raw.githubusercontent.com/milouk/kemove-dk61-qmk/2b21497be4e643bdd0f4f884d0d765765d4aa2fb/tools/sfdfu.py)
 2. Connect the keyboard with a **USB data cable**. If you use VIA, export your current layout from **Save + Load** before updating.
-3. On Snowfox QMK's built-in layout, hold **Fn** and tap **B**. The keyboard enters USB update mode as **OpenKemove SFDFU** (`FEED:6969`). On macOS, allow the USB accessory if prompted. If the shortcut is unavailable, hold **Esc** while reconnecting USB from a fully powered-off state. Switch off battery power first so the loader runs at startup.
+3. On Snowfox QMK's built-in layout, hold **Fn**, hold **B** until it blinks (one second), then release **B**. v0.10.0-rc.1 and older enter on a tap. The keyboard enters USB update mode as **OpenKemove SFDFU** (`FEED:6969`). On macOS, allow the USB accessory if prompted. If the shortcut is unavailable, hold **Esc** while reconnecting USB from a fully powered-off state. Switch off battery power first so the loader runs at startup.
 4. Run the updater from the folder containing the script and binary. This example uses VIA. For Default, substitute `kemove_snowfox_v1_5_default.bin`.
 
    ```sh
@@ -56,7 +77,7 @@ The Default build has a fixed Enhanced keymap. The VIA build lets you change all
 ### VIA setup
 
 1. Plug in with a USB data cable and open VIA in a browser with WebHID support, such as desktop Chrome or Edge. [Open VIA](https://usevia.app/)
-2. In **Settings**, turn on **Show Design tab**. Under **Design**, leave **Use V2 definitions** off and load the JSON that matches your firmware. [RC definition](via-userspace/snowfox-v1.5.json) · [v0.9.8 definition](https://raw.githubusercontent.com/ygtarslan/snowfox-qmk/v0.9.8/via-userspace/snowfox-v1.5.json)
+2. In **Settings**, turn on **Show Design tab**. Under **Design**, leave **Use V2 definitions** off and load the JSON that matches your firmware. [main definition](via-userspace/snowfox-v1.5.json) · [RC definition](https://github.com/ygtarslan/snowfox-qmk/releases/download/v0.10.0-rc.1/snowfox-v1.5.json) · [v0.9.8 definition](https://raw.githubusercontent.com/ygtarslan/snowfox-qmk/v0.9.8/via-userspace/snowfox-v1.5.json)
 3. Open **Configure** and authorize **Snowfox 61M**. This port uses a local definition. Some older Kemove firmware shares its USB ID, so check which firmware is installed if the layout or menus look wrong.
 
 | Where in Configure | What you can change |
@@ -69,7 +90,7 @@ The Default build has a fixed Enhanced keymap. The VIA build lets you change all
 | **Connections → Bluetooth** | See link status and select one of the three slots. Selecting a slot attempts to connect. |
 | **Connections → Bluetooth actions** | Pair, connect or disconnect the selected slot. Disconnect pauses automatic reconnect until you select or connect a slot again. |
 | **Connections → Mac / Windows layouts** | Choose Mac or Windows independently for USB and each Bluetooth slot. **Remember USB layout** recalls the last USB layout. **Keep current layout** leaves the active layout in place when that Bluetooth slot connects. |
-| **Lighting → Backlight** | Set brightness, effect, speed and color. The 17 effects include solid color, breathing, rainbow, heatmap and reactive modes. The color control applies to the effect as a whole. |
+| **Lighting → Backlight** | Set brightness, effect, speed and color. The 17 effects include solid color, breathing, rainbow, heatmap and reactive modes. The color control applies to the effect as a whole. **Indicator brightness** keeps status lights at full strength (default) or matches them to the backlight. |
 | **Power → Battery** | Set **Backlight idle timeout** to Off, 1, 3, 5 or 10 minutes. The default is three minutes. The timer blanks decorative RGB on battery when idle, and typing brings it back. |
 
 ### Classic and Enhanced Fn
@@ -88,33 +109,52 @@ With either built-in layout, hold the right-hand **Fn** or the physical **Caps L
 | F1–F12 and F-row lock | `1` through `=`, Space to toggle lock | Same |
 | Previous / Play-Pause / Next | `S` / `A` / `D` | `A` / `S` / `D` |
 | Mute / Quieter / Louder | `F` / `G` / `H` | Same |
-| OS layout and screenshot | Set the layout in VIA | `Q` Mac, `W` Windows, `V` area screenshot for the active layout |
-| Other shortcuts | `U` Print Screen, `I` Scroll Lock, `O` Pause, left Win toggles GUI lock | `Tab` toggles Caps Lock |
+| OS layout and screenshot | `Q` Mac, `W` Windows | `Q` Mac, `W` Windows, `V` area screenshot for the active layout |
+| Other shortcuts | `]` Caps Lock, `U` Print Screen, `I` Scroll Lock, `O` Pause, left Win toggles GUI lock | `Tab` toggles Caps Lock |
 | Bluetooth | `Z` / `X` / `C` | Same, plus `E` to connect or disconnect |
 | RGB toggle and brightness | Backspace, `P` / `[` | Backslash, `[` / `]` |
 | RGB speed, effect and hue | `;` / `'` for speed, Backslash for next effect, Caps Lock for hue | `N` / `M` for speed, `,` / `.` for effects, `'` for hue |
-| Battery and update | Right Shift for the gauge, `B` for USB update mode | Same |
+| Battery and update | Right Shift for the gauge, hold `B` for one second and release for USB update mode | Same |
 | Factory reset | Hold `Tab` for three seconds, then release it with Fn still held | Same using `R` |
 
 ### USB and Bluetooth
 
 Tap **Fn+Z**, **Fn+X** or **Fn+C** to connect to a saved host. To pair, hold the shortcut for three seconds, release it, then choose **Kemove61M** in the host's Bluetooth settings. Unplug the USB data cable to use Bluetooth. USB takes priority while it has an active data connection.
 
+While a Bluetooth link is up, keys go to it, even if the wired computer is asleep. Check where you are typing before a password. Fn with a slot key still switches to Bluetooth.
+
+On a Bluetooth link, long macros are typed at about one report every 4 ms.
+
 ### What the lights mean
 
-Status lights can appear with the decorative backlight switched off. When a cue clears, the key returns to the running effect or goes dark if the effect is off.
+Status lights can appear with the decorative backlight switched off. They blend in from the running effect and, when a cue clears, the key returns to it or goes dark if the effect is off. The backlight fades out when it sleeps and comes back at once on a key press.
 
 | Where | What you'll see |
 | --- | --- |
-| `Q` or `W` while holding Fn | Violet for the Mac layout or cyan for Windows. A profile change can also briefly tint the keyboard. |
+| `Q` or `W` while holding Fn | Violet for the Mac layout or cyan for Windows, after a quarter second or at once when you press `Q`, `W` or a slot key. A profile change can also briefly tint the keyboard. |
 | Physical Caps Lock | Steady red when the active host reports Caps Lock on. |
+| Left Win | Dim white while the Win/Cmd lock is on. |
+| The key you hold | A growing glow while holding for update mode (white), factory reset (red) or pairing (blue). It blinks twice when ready. |
 | Right-hand Fn | Slow amber pulse while F-row lock is on. |
 | `Z`, `X` or `C` | Blue breathing while connecting, lighter and faster blue while pairing, a brief green confirmation, red on failure, or steady orange while Fn is held and the slot is disconnected. Unattended automatic reconnects keep the slot dark after ten seconds without typing. Holding Fn brings the current cue back while it is active. |
-| Tab row | A red sweep runs from Tab to Backslash and back when a USB data connection becomes active. |
+| Tab row | A white sweep runs from Tab to Backslash and back on a new USB data connection. Waking a sleeping computer does not replay it. |
 | `1` through `0` | Hold Fn first, then hold Right Shift. A dim white breath on `1` means the gauge is waiting for a reading. Steady white on `1` and `0` means the reading is unavailable. The estimate fills up to ten bars, red at 1–2, yellow at 3–6 and green at 7–10. Over USB, a highlight can glide through the estimated range. Release either key to dismiss it. |
 | `1` during normal use | One red pulse at a two-bar estimate or two pulses at one bar. The warning waits for recent typing and yields to the gauge and connection cues. |
+| `B` only, everything else dark | USB update mode. |
+
+Caps, F-row and Win/Cmd lock lights rest when the backlight sleeps and return with the next key.
 
 The battery gauge estimates charge from voltage. Its bars and warnings give an indication of charge, and the board's hardware handles charging and protection.
+
+## Testing
+
+```sh
+python3 tools/snowfox/check.py --build-dir .build/snowfox-check
+python3 -m unittest discover -s tools/snowfox/tests -v
+python3 tools/snowfox/board_check.py
+```
+
+The first two run on your computer with fake hardware. `board_check.py` asks you to type on the real keyboard, cable in and out. Run it after every flash. See [tools/snowfox/README.md](tools/snowfox/README.md).
 
 ## Security and privacy
 
@@ -128,14 +168,15 @@ The battery gauge estimates charge from voltage. Its bars and warnings give an i
 
 ## Build
 
-Clone the RC source and initialize the pinned dependencies. For the v0.9.8 downloads above, use the `v0.9.8` tag instead. Use GNU Make (`gmake` on macOS with Homebrew), the QMK CLI, and `arm-none-eabi-gcc`. The tested toolchain is Arm GCC 13.3.1 with QMK CLI 1.2.0. [Upstream QMK setup](https://docs.qmk.fm/newbs_getting_started)
+Clone the project and initialize the pinned dependencies. This builds main. For an older build, run `git switch --detach v0.9.8` or `v0.10.0-rc.1` before the submodule step. Use GNU Make (`gmake` on macOS with Homebrew), the QMK CLI, and `arm-none-eabi-gcc`. The tested toolchain is Arm GCC 13.3.1 with QMK CLI 1.2.0. [Upstream QMK setup](https://docs.qmk.fm/newbs_getting_started)
 
 ```sh
 git clone https://github.com/ygtarslan/snowfox-qmk.git
 cd snowfox-qmk
-git switch --detach v0.10.0-rc.1
 git submodule update --init lib/chibios lib/chibios-contrib lib/lufa lib/printf
 ```
+
+Main uses link-time optimisation to fit the 56 KiB application region. Recovery steps and rollback images are in [tools/snowfox/RECOVERY.md](tools/snowfox/RECOVERY.md).
 
 From a fresh checkout, apply the two LPC patches to the pinned ChibiOS-Contrib checkout once.
 

@@ -170,4 +170,12 @@ void send_string_with_delay_P(const char *string, uint8_t interval);
  */
 void send_string_with_delay_impl(char (*getter)(void *), void *arg, uint8_t interval);
 
+/**
+ * \brief Every wait made while typing a string. Override to keep something alive
+ * during a long `SS_DELAY`. The default calls `wait_ms()`.
+ *
+ * \param ms The time to wait, in milliseconds.
+ */
+void send_string_wait_ms(uint32_t ms);
+
 /** \} */

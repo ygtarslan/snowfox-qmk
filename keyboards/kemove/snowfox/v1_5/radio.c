@@ -26,9 +26,13 @@ enum {
     FEEDBACK_MS = 1600,
     RELEASE_REPEAT_MS = 24,
     REPORT_QUEUE_SIZE = 8,
+    BURST_PACE_MS = 4,   // Minimum spacing of frames forced out of a full queue.
+    BURST_STALL_MS = 12, // Longest wait for the UART before resynchronizing.
     RX_LIMIT_PER_SCAN = 32,
 };
 
+
+_Static_assert(PAIR_HOLD_MS == SNOWFOX_PAIR_HOLD_MS, "The pairing hold cue must match the pairing hold");
 
 enum phase { RADIO_STARTUP, RADIO_SWITCH_RATE, RADIO_READY };
 enum link_state { LINK_IDLE, LINK_CONNECTING, LINK_START_PAIR, LINK_PAIRING, LINK_CONNECTED, LINK_DISCONNECTING };
@@ -84,6 +88,11 @@ static radio_report_t latest[REPORT_KINDS];
 static uint8_t queue_head;
 static uint8_t queue_size;
 static bool resync;
+// Reports submitted since the last task pass: two or more mean QMK is replaying
+// a macro inside one key event.
+static bool burst_open;
+static bool burst_stalled;
+static uint16_t report_sent_at;
 static uint8_t repeat_pending;
 static uint16_t repeat_since[REPORT_KINDS];
 static uint8_t reconnect_sync_step;
@@ -139,17 +148,6 @@ static bool uart_send(const uint8_t *packet, uint8_t length) {
 
 #define SEND_COMMAND(command) uart_send((const uint8_t *)(command), sizeof(command) - 1)
 
-static void queue_report(radio_report_t report) {
-    if (queue_size == REPORT_QUEUE_SIZE) {
-        queue_head = 0;
-        queue_size = 0;
-        resync = true;
-        return;
-    }
-    queue[(queue_head + queue_size) % REPORT_QUEUE_SIZE] = report;
-    ++queue_size;
-}
-
 static void reset_reports(void) {
     queue_head = 0;
     queue_size = 0;
@@ -166,6 +164,40 @@ static bool send_radio_report(const radio_report_t *report) {
     uint8_t frame[15] = {'A', 'T', '+', 'H', 'I', 'D', '=', report->kind + 1};
     memcpy(frame + 8, report->data, payload_size[report->kind]);
     return uart_send(frame, 8 + payload_size[report->kind]);
+}
+
+static bool send_queue_head(void) {
+    if (!queue_size || !send_radio_report(&queue[queue_head])) {
+        return false;
+    }
+    queue_head = (queue_head + 1) % REPORT_QUEUE_SIZE;
+    --queue_size;
+    report_sent_at = timer_read();
+    return true;
+}
+
+// QMK replays a whole macro inside one key event, so bluetooth_task() cannot
+// drain the queue meanwhile. Send the oldest report here, paced for the module.
+static bool send_paced(void) {
+    for (uint8_t waited = 0; waited <= BURST_STALL_MS; ++waited) {
+        if (timer_elapsed(report_sent_at) >= BURST_PACE_MS && send_queue_head()) {
+            return true;
+        }
+        wait_ms(1);
+    }
+    return false;
+}
+
+static void queue_report(radio_report_t report) {
+    // Once a resync is pending it replaces the queue, so waiting is pointless.
+    if (queue_size == REPORT_QUEUE_SIZE && (resync || !send_paced())) {
+        queue_head = 0;
+        queue_size = 0;
+        resync = true;
+        return;
+    }
+    queue[(queue_head + queue_size) % REPORT_QUEUE_SIZE] = report;
+    ++queue_size;
 }
 
 static void service_reports(void) {
@@ -186,10 +218,7 @@ static void service_reports(void) {
         }
     }
 
-    if (queue_size && send_radio_report(&queue[queue_head])) {
-        queue_head = (queue_head + 1) % REPORT_QUEUE_SIZE;
-        --queue_size;
-    }
+    send_queue_head();
 }
 
 static void service_reconnect_sync(void) {
@@ -581,6 +610,7 @@ void bluetooth_task(void) {
     if (eeprom_driver_faulted()) return;
 #endif
     drain_radio_rx();
+    burst_open = burst_stalled = false;
 
     if (phase == RADIO_STARTUP) {
         if (timer_elapsed32(phase_since) >= STARTUP_MS && SEND_COMMAND("AT+UART=115200\r\n")) {
@@ -623,6 +653,11 @@ uint8_t bluetooth_keyboard_leds(void) {
     return host_leds;
 }
 
+void snowfox_radio_flush(void) {
+    while (!resync && queue_size && send_paced()) {
+    }
+}
+
 static void submit_radio_report(radio_report_t report, bool repeat) {
 #ifdef EEPROM_DRIVER_FAULT_RECOVERY
     if (eeprom_driver_faulted()) return;
@@ -636,6 +671,12 @@ static void submit_radio_report(radio_report_t report, bool repeat) {
 #endif
     latest[report.kind] = report;
     queue_report(report);
+    // Empty the queue inside a burst, so a macro delay cannot hold back the
+    // keys typed before it. A stalled UART is left to the task.
+    while (burst_open && !burst_stalled && !resync && queue_size) {
+        burst_stalled = !send_paced();
+    }
+    burst_open = true;
     repeat_pending &= ~(1u << report.kind);
     if (repeat) {
         repeat_pending |= 1u << report.kind;
@@ -859,6 +900,8 @@ void snowfox_radio_keypress(void) {
     }
 }
 
+// An unplugged board can read VBUS present and suspended, like a sleeping
+// computer. A linked keyboard must keep typing, so the link wins.
 bool snowfox_radio_usb_suspended(void) {
     return snowfox_usb_power_present() && USB_DRIVER.state == USB_SUSPENDED &&
            connection_get_host_raw() != CONNECTION_HOST_BLUETOOTH && !bluetooth_is_connected();

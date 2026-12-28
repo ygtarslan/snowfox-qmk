@@ -42,17 +42,18 @@ INS, HOME, PGUP, DEL, END, PGDN = 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E
 UP, DOWN, LEFT, RGHT = 0x52, 0x51, 0x50, 0x4F
 MPLY, MPRV, MNXT, MUTE, VOLD, VOLU = 0xA9, 0xAC, 0xB5, 0xA8, 0xAE, 0xAF
 GU_TOGG = 0x7C16
+CAPS = 0x39
 BT1, BT2, BT3, RESET, LINK, BATTERY, SHOT, MAC, WIN, FLOCK, UPDATE = (
     0x7E00 + i for i in range(11))
 
 # Classic Fn keycodes in LAYOUT_60_ansi physical order (k0..k60), from the
-# verified v0.3.5-lineage factory-style map. Profiles Q/W/E/R/T and Fn+] stay
-# disabled; Fn+V/Y/N transparent; Fn+B keeps the verified UPDATE recovery;
+# verified v0.3.5-lineage factory-style map. Fn+Q/W select the layouts and Fn+]
+# is Caps Lock (deliberate additions); E/R/T stay disabled; Fn+V/Y/N transparent; Fn+B keeps the verified UPDATE recovery;
 # Fn+Space uses the current F-row lock; reset stays at the factory Fn+Tab.
 CLASSIC_PHYSICAL = (
     [GRV] + F + [RM_TOGG] +                                   # number row
-    [RESET, KC_NO, KC_NO, KC_NO, KC_NO, KC_NO, KC_TRNS,
-     PSCR, SCRL, PAUS, RM_VALD, RM_VALU, KC_NO, RM_NEXT] +    # QWERTY row
+    [RESET, MAC, WIN, KC_NO, KC_NO, KC_NO, KC_TRNS,
+     PSCR, SCRL, PAUS, RM_VALD, RM_VALU, CAPS, RM_NEXT] +     # QWERTY row
     [RM_HUEU, MPLY, MPRV, MNXT, MUTE, VOLD, VOLU,
      INS, HOME, PGUP, RM_SPDD, RM_SPDU, KC_TRNS] +            # home row
     [KC_TRNS, BT1, BT2, BT3, KC_TRNS, UPDATE, KC_TRNS,
@@ -203,12 +204,25 @@ class FnPresetTests(unittest.TestCase):
         d = self.preset("legacy_no_preset")
         self.assertEqual(d["install_dyn"], 0)            # no Classic on the legacy path
 
+    def test_damaged_settings_word_never_remigrates(self):
+        repaired = "0x53465028"  # default radio settings, gauge and profiles ready
+        for mode in range(5):
+            with self.subTest(mode=mode):
+                d = self.preset("damaged_word", "--mode", str(mode))
+                self.assertEqual(d["dyn_attempts"], 0)
+                self.assertEqual(d["keymap"], self.enhanced_hex)
+                self.assertEqual(d["kb"], repaired)
+                self.assertEqual(d["user"], "0x53460509")  # host layouts kept
+
+    def test_indicator_brightness_setting(self):
+        self.assertTrue(self.preset("brightness")["ok"])
+
     # --- Deliberate switching ---
     def test_apply_classic_all_positions_and_only_fn(self):
         d = self.preset("apply", "--id", "67")
         self.assertEqual(d["first_reply"], 0x07)         # id_custom_set_value success
         self.assert_fn_classic(d["keymap"])
-        self.assertEqual(d["first_dyn"], 29)             # only differing Fn cells written
+        self.assertEqual(d["first_dyn"], 27)             # only differing Fn cells written
         self.assertEqual(d["kb_writes"], 0)
         self.assertEqual(d["user_writes"], 0)
         self.assertEqual(d["keymap_writes"], 0)
@@ -231,7 +245,7 @@ class FnPresetTests(unittest.TestCase):
 
     def test_apply_identical_idempotent(self):
         d = self.preset("apply", "--id", "67", "--reapply")
-        self.assertEqual(d["first_dyn"], 29)
+        self.assertEqual(d["first_dyn"], 27)
         self.assertEqual(d["second_reply"], 0x07)
         self.assertEqual(d["second_dyn"], 0)             # identical map writes nothing
         self.assert_fn_classic(d["keymap"])
@@ -242,7 +256,9 @@ class FnPresetTests(unittest.TestCase):
         self.assertEqual(cell(km, FN, 1, 0), RESET)      # reset at factory Fn+Tab
         self.assertEqual(cell(km, FN, 3, 6), UPDATE)     # Fn+B recovery preserved
         self.assertEqual(cell(km, FN, 3, 5), KC_TRNS)    # Fn+V transparent (factory)
-        self.assertEqual(cell(km, FN, 1, 1), KC_NO)      # profiles disabled
+        self.assertEqual(cell(km, FN, 1, 1), MAC)        # Fn+Q
+        self.assertEqual(cell(km, FN, 1, 2), WIN)        # Fn+W
+        self.assertEqual(cell(km, FN, 7, 2), CAPS)       # Fn+]
         self.assertEqual(cell(km, FN, 5, 6), FLOCK)      # F-row lock
         self.assertEqual(cell(km, FN, 4, 2), GU_TOGG)    # Win lock
         self.assertEqual(cell(km, FN, 7, 4), BATTERY)    # gauge
@@ -266,7 +282,7 @@ class FnPresetTests(unittest.TestCase):
     def test_menu_refresh_never_writes_preset(self):
         d = self.preset("menu_refresh")
         self.assertEqual(d["menu_get_ok"], 1)
-        self.assertEqual(d["menu_gets"], 28)             # 2 menu refreshes x 14 controls
+        self.assertEqual(d["menu_gets"], 30)             # 2 menu refreshes x 15 controls
         self.assertEqual(d["status"], "Custom")
         for key in ("dyn_attempts", "kb_writes", "user_writes", "keymap_writes",
                     "process_magic_calls", "clear_keyboard_calls", "default_layer_calls",
@@ -290,7 +306,7 @@ class FnPresetTests(unittest.TestCase):
                               if item["content"][1] == 0)
         self.assertEqual(channel0_ids,
                          [0x30, 0x31, 0x32, 0x34, 0x35, 0x36, 0x37, 0x38,
-                          0x39, 0x3A, 0x41, 0x42, 0x43, 0x44])
+                          0x39, 0x3A, 0x41, 0x42, 0x43, 0x44, 0x45])
 
     def test_malformed_and_unsupported_no_writes(self):
         # Reuse the Phase 15 selftest guards (length/channel/unknown id) which now

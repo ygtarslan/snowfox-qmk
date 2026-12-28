@@ -144,6 +144,19 @@ CONTROL_META = {
         "persistence": "Keyboard EEPROM word 0x53465000 bits 6..8 (SNOWFOX_RGB_IDLE_BITS)",
         "triggers_pairing": False, "triggers_disconnect": False,
     },
+    "snowfox_indicator_brightness": {
+        "channel": 0, "value_id": 0x45, "type": "dropdown", "allowed_range": (0, 1),
+        "range": "0 Full, 1 Match backlight",
+        "default": "0 = Full (factory indicator brightness)",
+        "payload": "1 value byte (request data[3]); GET reply 1 byte at data[3]",
+        "get": "data[3] = snowfox_lighting_cue_matches() (loaded from user bit 11 at boot)",
+        "set": "snowfox_lighting_cue_match(v): accepts 0..1 into RAM only; >=2 returns id_unhandled",
+        "save": "channel 0 SAVE -> writes user bit 11 preserving other bits; unchanged SAVE writes nothing",
+        "semantics": "Scales indicators and the USB sweep to the backlight level with a visibility floor; visible only when {id_firmware_version} >= 3",
+        "side_effects": "Changes indicator brightness immediately",
+        "persistence": "QMK user EEPROM word 0x5346xxxx bit 11 (SNOWFOX_CUE_MATCH_BIT)",
+        "triggers_pairing": False, "triggers_disconnect": False,
+    },
     "snowfox_usb_rollover": {
         "channel": 0, "value_id": 0x3A, "type": "dropdown", "allowed_range": (0, 1),
         "range": "0 = 6-key compatibility, 1 = N-key rollover",
@@ -716,7 +729,8 @@ def audit_controls(root, via_data, menus, kb, firmware):
     firmware_ids = set()
     for name in ("RADIO_STATUS", "RADIO_SLOT", "RADIO_PAIR", "RADIO_CONNECT_SELECTED",
                  "RADIO_DISCONNECT_SELECTED", "USB_ROLLOVER", "RGB_IDLE_TIMEOUT",
-                 "FN_LAYOUT_STATUS", "FN_APPLY_CLASSIC", "FN_APPLY_ENHANCED"):
+                 "FN_LAYOUT_STATUS", "FN_APPLY_CLASSIC", "FN_APPLY_ENHANCED",
+                 "INDICATOR_BRIGHTNESS"):
         if name in board_ids:
             firmware_ids.add(board_ids[name])
         else:
@@ -810,6 +824,7 @@ def audit_controls(root, via_data, menus, kb, firmware):
     # Defaults must exist in the dropdowns.
     defaults = {
         "snowfox_rgb_idle_timeout": 0,
+        "snowfox_indicator_brightness": 0,
         "snowfox_usb_rollover": 0,
         "snowfox_usb_profile": 0,
         "snowfox_bt1_profile": 0,
@@ -1012,8 +1027,8 @@ def audit_firmware(root, via_data, kb):
         "ui_limitation": (
             "Native VIA UI display of the USB bcdDevice release or a dynamic read-only "
             "label was not verified offline: no VIA client, reader or V3 schema is "
-            "available, and VIA_FIRMWARE_VERSION (2) is a control-gating counter, not "
-            "the 0.9.8 release. No new custom control/protocol was added; use "
+            f"available, and VIA_FIRMWARE_VERSION ({via_fw}) is a control-gating counter, "
+            f"not the {version} release. No new custom control/protocol was added; use "
             "tools/snowfox/firmware_version.py with existing metadata/built artifacts "
             "or the host OS USB descriptor view."
         ),

@@ -3,6 +3,31 @@
 
 bool snowfox_usb_power_present(void);
 
+// Risky or slow actions are hold-to-confirm. Lighting shows the progress.
+#define SNOWFOX_FACTORY_RESET_HOLD_MS 3000
+#define SNOWFOX_UPDATE_HOLD_MS 1000
+#define SNOWFOX_PAIR_HOLD_MS 3000
+
+typedef enum {
+    SNOWFOX_HOLD_UPDATE,
+    SNOWFOX_HOLD_RESET,
+    SNOWFOX_HOLD_PAIR,
+} snowfox_hold_t;
+
+#ifdef RGB_MATRIX_ENABLE
+void snowfox_lighting_hold_begin(uint8_t row, uint8_t col, snowfox_hold_t kind);
+void snowfox_lighting_hold_end(void);
+// Show the held-Fn status markers now instead of after the quiet delay.
+void snowfox_lighting_show_status(void);
+// Leave a recognisable frame on the LEDs while the loader runs.
+void snowfox_lighting_update_mode(void);
+// State the lighting mirrors, pushed by its owners.
+void snowfox_lighting_usb_reset(void);
+void snowfox_lighting_gui_lock(bool locked);
+void snowfox_lighting_cue_match(bool match);
+bool snowfox_lighting_cue_matches(void);
+#endif
+
 #define SNOWFOX_RADIO_SETTINGS 0x53465000u
 #define SNOWFOX_RADIO_SELECTION_BITS 0x07u
 #define SNOWFOX_GAUGE_READY 0x08u
@@ -24,6 +49,10 @@ static inline bool snowfox_settings_valid(uint32_t settings) {
 #    define SNOWFOX_HOST_PROFILES_BITS 0xffu
 #    define SNOWFOX_LABEL_MIGRATION_SHIFT 8
 #    define SNOWFOX_LABEL_MIGRATION_BITS (0x07u << SNOWFOX_LABEL_MIGRATION_SHIFT)
+// Indicators follow the backlight brightness. Kept in the user word: older
+// firmware preserves it, and the board word must not gain unknown bits.
+#    define SNOWFOX_CUE_MATCH_BIT (1u << 11)
+void snowfox_cue_match_load(void);
 
 static inline uint32_t snowfox_via_settings(void) {
     const uint32_t settings = eeconfig_read_user();

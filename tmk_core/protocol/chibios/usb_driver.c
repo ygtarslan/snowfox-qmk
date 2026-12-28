@@ -123,6 +123,7 @@ void usb_endpoint_in_stop(usb_endpoint_in_t *endpoint) {
     endpoint->config.usbp->in_params[endpoint->config.ep - 1U] = NULL;
 #ifdef USB_IN_TRACKED_TRANSFERS
     ++endpoint->tx_epoch;
+    endpoint->tx_stale = false;
 #endif
 
     bqSuspendI(&endpoint->obqueue);
@@ -149,6 +150,7 @@ void usb_endpoint_out_stop(usb_endpoint_out_t *endpoint) {
 void usb_endpoint_in_suspend_cb(usb_endpoint_in_t *endpoint) {
 #ifdef USB_IN_TRACKED_TRANSFERS
     ++endpoint->tx_epoch;
+    endpoint->tx_stale = false;
 #endif
     bqSuspendI(&endpoint->obqueue);
     obqResetI(&endpoint->obqueue);
@@ -174,6 +176,7 @@ void usb_endpoint_out_wakeup_cb(usb_endpoint_out_t *endpoint) {
 void usb_endpoint_in_configure_cb(usb_endpoint_in_t *endpoint) {
 #ifdef USB_IN_TRACKED_TRANSFERS
     ++endpoint->tx_epoch;
+    endpoint->tx_stale = false;
 #endif
     usbInitEndpointI(endpoint->config.usbp, endpoint->config.ep, &endpoint->ep_config);
     obqResetI(&endpoint->obqueue);
@@ -206,8 +209,14 @@ void usb_endpoint_in_tx_complete_cb(USBDriver *usbp, usbep_t ep) {
     /* Sending succeded, so we can reset the timed out state. */
     endpoint->timed_out = false;
 
+    bool stale = false;
+#ifdef USB_IN_TRACKED_TRANSFERS
+    stale               = endpoint->tx_stale;
+    endpoint->tx_stale = false;
+#endif
+
     /* Freeing the buffer just transmitted, if it was not a zero size packet.*/
-    if (!obqIsEmptyI(&endpoint->obqueue) && usbp->epc[ep]->in_state->txsize > 0U) {
+    if (!stale && !obqIsEmptyI(&endpoint->obqueue) && usbp->epc[ep]->in_state->txsize > 0U) {
         /* Store the last send report in the endpoint to be retrieved by a
          * GET_REPORT request or IDLE report handling. */
         if (endpoint->report_storage != NULL) {
@@ -287,6 +296,12 @@ bool usb_endpoint_in_send(usb_endpoint_in_t *endpoint, const uint8_t *data, size
         if (sent < size) {
             osalSysLock();
             endpoint->timed_out |= sent == 0;
+#ifdef USB_IN_TRACKED_TRANSFERS
+            /* A transfer already in the controller still completes later. Its
+             * buffer is reused below, so that completion must not release the
+             * report written next. */
+            endpoint->tx_stale = usbGetTransmitStatusI(endpoint->config.usbp, endpoint->config.ep);
+#endif
             bqSuspendI(&endpoint->obqueue);
             obqResetI(&endpoint->obqueue);
             bqResumeX(&endpoint->obqueue);

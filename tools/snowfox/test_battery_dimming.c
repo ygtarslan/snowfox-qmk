@@ -28,6 +28,9 @@
 #include "radio.h"
 #include "board_led_map.h"
 
+// The real QMK lightness table the board build links.
+#define USE_CIE1931_CURVE
+#include "../../quantum/led_tables.c"
 #include "../../keyboards/kemove/snowfox/v1_5/battery.c"
 #include "../../keyboards/kemove/snowfox/v1_5/indicators.c"
 #include "../../keyboards/kemove/snowfox/v1_5/sled1734x.c"
@@ -673,6 +676,10 @@ static void scenario_cues_and_precedence(void) {
     default_layer_state = (layer_state_t)1u << SNOWFOX_WINDOWS;
     fn_held = true;
     tick();
+    advance_ms(248);
+    flush_now();
+    expect_rgb_led(EXPECTED_LED_PROFILE_WINDOWS, 252, 252, 252, 26); // quiet first 250 ms
+    tick();
     flush_now();
     expect_rgb_led(EXPECTED_LED_PROFILE_WINDOWS, 0, 255, 164, MAX_CURRENT);
     expect_rgb_led(0, 160, 160, 160, MAX_CURRENT); // chip forced to MAX current
@@ -742,13 +749,13 @@ static void scenario_cues_and_precedence(void) {
     flush_now();
     expect_rgb_led(0, 252, 252, 252, 26);
 
-    // Driver compositor: dedicated sweep cue keeps full red at MAX_CURRENT
+    // Driver compositor: the white sweep keeps its peak at MAX_CURRENT
     // while background pixels stay capped; tint peak stays full too.
     const uint16_t sweep_first_peak = 184; // SWEEP_DARK + SWEEP_RISE + SWEEP_PEAK_HALF
     assert(g_led_config.point[14].y == 16);
     snowfox_lighting_set_usb_sweep(true, sweep_first_peak);
     flush_now();
-    expect_rgb_led(14, 255, 0, 0, MAX_CURRENT);
+    expect_rgb_led(14, 128, 128, 128, MAX_CURRENT); // SWEEP_WHITE
     expect_rgb_led(0, 160, 160, 160, MAX_CURRENT);
     assert(led_light(0, 1) == 6560u); // capped background at MAX current
     snowfox_lighting_set_usb_sweep(false, 0);
@@ -1007,6 +1014,10 @@ static void scenario_idle_timeout_and_suspend(void) {
     assert(!rgb_suspend_state);
     expect_rgb_led(0, 252, 252, 252, 26);
     tick();
+    assert(!rgb_suspend_state); // the background fades out for 600 ms first
+    advance_ms(450);
+    assert(!rgb_suspend_state);
+    advance_ms(150);
     assert(rgb_suspend_state);
     flush_now();
     expect_rgb_led(0, 0, 0, 0, 26);
@@ -1022,8 +1033,10 @@ static void scenario_idle_timeout_and_suspend(void) {
     // Matrix activity wakes the background at the capped level, not full.
     poke();
     tick();
-    flush_now();
     assert(!rgb_suspend_state);
+    suppress_warning_activity(); // keep the advisory out of this frame check
+    advance_ms(120); // wake fade
+    flush_now();
     expect_rgb_led(0, 252, 252, 252, 26);
     suppress_warning_activity();
 
@@ -1051,22 +1064,26 @@ static void scenario_idle_blanking_qualification_and_wake(void) {
     base_red = base_green = base_blue = 255;
     adc_fixed_raw = 600; // healthy while awake
 
-    // Static Caps Lock cue: the only visible output after blanking.
-    caps_led = true;
+    // Static disconnected cue on Z: the only visible output after blanking.
+    // (Lock lights rest while the background sleeps.)
+    radio_active_slot = 1;
+    radio_signal = RADIO_LIGHT_DISCONNECTED;
     tick();
     advance_ms(400);
     flush_now();
-    expect_rgb_led(EXPECTED_LED_CAPS, 255, 0, 0, MAX_CURRENT);
+    expect_rgb_led(EXPECTED_LED_Z, 255, 85, 0, MAX_CURRENT);
 
     // Fresh gauge cadence while the background is still awake, then schedule
     // the default 180 s idle deadline 1 s ahead with no recent activity.
     const uint32_t t0 = fresh_unplugged_cycle();
     release_matrix_rows();
-    last_activity_ms = (uint32_t)(now_ms + 1000u - RGB_IDLE_DEFAULT_MS);
-    advance_ms(999);
+    // The deadline is 400 ms ahead, so the 600 ms fade ends one second in.
+    last_activity_ms = (uint32_t)(now_ms + 400u - RGB_IDLE_DEFAULT_MS);
+    advance_ms(399);
     assert(!rgb_suspend_state);
-    tick(); // idle deadline blanks the background; Caps stays lit
-    assert(rgb_suspend_state);
+    tick(); // idle deadline starts the fade
+    advance_ms(600);
+    assert(rgb_suspend_state); // blanked; the slot cue stays lit
 
     // Production model: while blanked, QMK's effect task does not render;
     // only indicators.c may flush (Phase 13 dirty suppression). At the
@@ -1074,6 +1091,7 @@ static void scenario_idle_blanking_qualification_and_wake(void) {
     auto_render = false;
     adc_fixed_raw = 560;
     advance_ms(199); // blank flush settles; the cue goes static
+
     const uint32_t writes_blanking = spi_writes;
     advance_to(t0 + 17500); // two qualified low medians while blanked
     assert(gauge_cached_level == 2);
@@ -1094,15 +1112,16 @@ static void scenario_idle_blanking_qualification_and_wake(void) {
     suppress_warning_activity(); // keep the advisory out of this frame check
     flush_now();
     assert(dim_target == SNOWFOX_DIM_TWO_BAR_CAP);
-    expect_rgb_led(0, 255, 255, 255, MAX_CURRENT);
     const uint32_t wake = now_ms;
+    advance_to(wake + 128); // the 120 ms wake fade is complete
+    flush_now();
     uint32_t prev_light = led_light(0, 1);
-    for (uint32_t dt = 16; dt < SNOWFOX_DIM_FADE_MS; dt += 16) {
+    for (uint32_t dt = 144; dt < SNOWFOX_DIM_FADE_MS; dt += 16) {
         advance_to(wake + dt);
         flush_now();
         const uint32_t light = led_light(0, 1);
         assert(light <= prev_light);
-        assert(light >= 6560u); // Caps forces chip 0 to MAX current
+        assert(light >= 6560u); // the slot cue forces chip 0 to MAX current
         prev_light = light;
     }
     advance_to(wake + SNOWFOX_DIM_FADE_MS);

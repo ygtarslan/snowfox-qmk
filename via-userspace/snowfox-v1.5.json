@@ -135,6 +135,13 @@
                 4
               ],
               "showIf": "{id_qmk_rgb_matrix_effect} != 0"
+            },
+            {
+              "label": "Indicator brightness",
+              "type": "dropdown",
+              "showIf": "{id_firmware_version} >= 3",
+              "options": [["Full", 0], ["Match backlight", 1]],
+              "content": ["snowfox_indicator_brightness", 0, 69]
             }
           ]
         }

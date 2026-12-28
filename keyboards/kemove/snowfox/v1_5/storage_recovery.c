@@ -5,6 +5,7 @@
 #include "radio.h"
 #include "usb_device_state.h"
 #include "usb_main.h"
+#include "watchdog.h"
 
 extern usb_endpoint_in_t usb_endpoints_in[USB_ENDPOINT_IN_COUNT];
 bool matrix_scan_custom(matrix_row_t current_matrix[]);
@@ -80,6 +81,8 @@ void eeprom_driver_recovery_task(void) {
     static usb_hid_protocol_t protocol;
     usb_endpoint_in_t *endpoint = &usb_endpoints_in[USB_ENDPOINT_IN_SHARED];
 
+    // This loop waits for the owner and may run for a long time.
+    snowfox_watchdog_feed();
     usb_event_queue_task();
     usb_in_progress_t progress = usb_endpoint_in_progress(endpoint);
     const usb_hid_protocol_t current_protocol = usb_device_state_get_protocol();

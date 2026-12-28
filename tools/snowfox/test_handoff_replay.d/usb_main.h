@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define USB_SUSPENDED 3u
+#define USB_ACTIVE 4u
 
 typedef struct {
     uint32_t status;

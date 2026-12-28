@@ -197,6 +197,20 @@ int main(void) {
     CHECK(save[0] == id_custom_save);
     CHECK(writes == 0 && !memcmp(before, bytes, sizeof(bytes)));
 
+    // 6b. VIA bulk transfers longer than the packet are refused without writes.
+    fresh_healthy();
+    memcpy(before, bytes, sizeof(before));
+    writes = attempts = 0;
+    static const uint8_t bulk[] = {id_dynamic_keymap_get_buffer, id_dynamic_keymap_set_buffer,
+                                   id_dynamic_keymap_macro_get_buffer, id_dynamic_keymap_macro_set_buffer};
+    for (size_t i = 0; i < sizeof(bulk); ++i) {
+        uint8_t msg[32] = {bulk[i], 0, 0, 29}; // 29 data bytes do not fit after the header
+        raw_hid_receive(msg, sizeof(msg));
+        CHECK(msg[0] == id_unhandled);
+    }
+    CHECK(writes == 0 && !memcmp(before, bytes, sizeof(bytes)));
+    printf("oversized-bulk refused=4 writes=%u\n", writes);
+
     // 7. Negative control: calling the preset apply directly while a key is held
     //    (the original, unguarded VIA behavior) DOES change the release action.
     fresh_healthy();

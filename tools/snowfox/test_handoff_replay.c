@@ -188,6 +188,13 @@ layer_state_t default_layer_state;
 // Real production sources under test
 // ---------------------------------------------------------------------------
 
+// The real cable detection, used by the board model scenarios. The others set
+// the connection directly.
+static fake_lpc_usb_t h_lpc_usb;
+uint16_t               snowfox_eeprom_writes;
+#define usb_connected_state board_usb_connected_state
+#include "../../keyboards/kemove/snowfox/v1_5/usb_link.c"
+#undef usb_connected_state
 #include "../../keyboards/kemove/snowfox/v1_5/radio.c"
 #include "../../keyboards/kemove/snowfox/v1_5/profiles.c"
 #include "../../keyboards/kemove/snowfox/v1_5/matrix.c"
@@ -238,6 +245,15 @@ uint32_t timer_read32(void) { return h_clock_ms; }
 uint16_t timer_read(void) { return (uint16_t)h_clock_ms; }
 uint32_t timer_elapsed32(uint32_t timestamp) { return h_clock_ms - timestamp; }
 uint16_t timer_elapsed(uint16_t timestamp) { return (uint16_t)(timer_read() - timestamp); }
+static void h_drain_uart(void);
+// A blocking wait inside one key event: time passes and the UART drains, but no
+// task runs, exactly as while QMK replays a macro.
+void wait_ms(uint32_t ms) {
+    while (ms--) {
+        h_drain_uart();
+        ++h_clock_ms;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // EEPROM and layer perimeter
@@ -287,7 +303,8 @@ void matrix_scan_user(void) {}
 
 USBDriver USB_DRIVER;
 
-bool usb_connected_state(void) { return h_usb_data_connected; }
+static bool h_board_cable; // model the cable as recorded on the board
+bool usb_connected_state(void) { return h_board_cable ? board_usb_connected_state() : h_usb_data_connected; }
 bool snowfox_usb_power_present(void) { return h_usb_power_present; }
 usb_hid_protocol_t usb_device_state_get_protocol(void) { return h_usb_protocol; }
 
@@ -306,6 +323,10 @@ connection_host_t connection_get_host(void) {
 }
 
 void usbWakeupHost(USBDriver *driver) {
+    // Recorded: with the cable out, a resume signal leaves the driver active.
+    if (h_board_cable) {
+        USB_DRIVER.state = USB_ACTIVE;
+    }
     (void)driver;
     if (h_wake_calls < 16) {
         h_wake_times[h_wake_calls] = h_clock_ms;
@@ -747,7 +768,9 @@ static void h_drain_uart(void) {
     }
 }
 
+static void h_cable_tick(void);
 static void h_step(void) {
+    h_cable_tick();
     h_drain_uart();
     ++h_clock_ms;
     h_deliver_due_rx();
@@ -1689,6 +1712,90 @@ static int scenario_uart_backpressure_all_or_nothing(void) {
     CHECK_EQ(h_count_slot_cmds(), 3);
     CHECK_EQ(h_count_discover(), 0);
     CHECK_EQ(h_unaddressed_hid_frames, 0);
+    return 0;
+}
+
+// SYNTHETIC: a 30-character macro burst with no task pass between reports.
+// SYNTHETIC: a 30-character macro burst with no task pass between reports.
+// QMK sends a whole macro inside one key event, so bluetooth_task() never runs
+// between its reports. Every character must still reach the selected host.
+static int scenario_macro_burst_reaches_host(void) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_advance(1000);
+    const size_t mark = h_tx_count;
+    const uint32_t started = h_clock_ms;
+    static const char expected[] = "abcdefghijklmnopqrstuvwxyzabcd";
+    for (const char *c = expected; *c; ++c) {
+        add_key_to_report((uint8_t)(KC_A + (*c - 'a')));
+        h_send_keyboard_now();
+        del_key_from_report((uint8_t)(KC_A + (*c - 'a')));
+        h_send_keyboard_now();
+    }
+    const uint32_t blocked = h_clock_ms - started;
+    h_advance(200);
+    CHECK_STR(h_host_text[1], expected);
+    CHECK_EQ(h_unaddressed_hid_frames, 0);
+    // Frames forced out during the burst are paced for the radio module.
+    size_t paced = 0;
+    for (size_t i = mark + 1; i < h_tx_count && h_tx_log[i].time <= started + blocked; ++i, ++paced) {
+        CHECK(h_tx_log[i].time - h_tx_log[i - 1].time >= 4);
+    }
+    CHECK(paced >= 40);
+    CHECK(blocked >= 4 * 40 && blocked <= 6 * 60);
+    // The final state is neutral: nothing is left held on the host.
+    static const uint8_t neutral[7] = {0};
+    CHECK(h_expect_hid(h_tx_count - 1, 1, neutral) == 0);
+    CHECK_EQ(queue_size, 0);
+    CHECK_EQ(resync, false);
+    return 0;
+}
+
+// SYNTHETIC: a macro with a delay (launcher shortcut, wait, then text). What
+// comes before the delay must reach the host before the wait starts.
+static int scenario_macro_delay_keeps_its_place(void) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_advance(1000);
+    const size_t mark = h_tx_count;
+    const uint32_t started = h_clock_ms;
+    add_key_to_report(KC_A);
+    h_send_keyboard_now();
+    del_key_from_report(KC_A);
+    h_send_keyboard_now();
+    wait_ms(500);
+    CHECK_EQ(h_tx_count, mark + 2);
+    CHECK(h_tx_log[mark + 1].time <= started + 10);
+    add_key_to_report(KC_B);
+    h_send_keyboard_now();
+    del_key_from_report(KC_B);
+    h_send_keyboard_now();
+    h_advance(100);
+    CHECK_STR(h_host_text[1], "ab");
+    return 0;
+}
+
+// SYNTHETIC: the same burst against a stalled UART.
+// A stalled UART must not hang typing: the wait is bounded and the queue falls
+// back to resynchronizing the neutral and latest state.
+static int scenario_macro_burst_stalled_uart_is_bounded(void) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_advance(1000);
+    h_uart_drain_per_tick = 0;
+    h_uart_tx_used = H_UART_CAPACITY;
+    const uint32_t started = h_clock_ms;
+    for (int n = 0; n < 40; ++n) {
+        add_key_to_report((uint8_t)(KC_A + n % 26));
+        h_send_keyboard_now();
+        del_key_from_report((uint8_t)(KC_A + n % 26));
+        h_send_keyboard_now();
+    }
+    CHECK(h_clock_ms - started <= 12 * 11);
+    h_uart_tx_used = 0;
+    h_uart_drain_per_tick = H_UART_CAPACITY;
+    h_advance(100);
+    static const uint8_t neutral[7] = {0};
+    CHECK(h_expect_hid(h_tx_count - 1, 1, neutral) == 0);
+    CHECK_EQ(queue_size, 0);
+    CHECK_EQ(resync, false);
     return 0;
 }
 
@@ -3348,6 +3455,128 @@ static int scenario_rollover_16bit_hold_sync_wrap(void) {
     return 0;
 }
 
+// Connected to Bluetooth slot 1 while the wired computer is awake, then it
+// sleeps: Auto reconnects the Bluetooth route behind the sleeping computer.
+static int h_sleeping_pc_with_bluetooth(void) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_usb_power_present = true;
+    h_usb_attach();
+    USB_DRIVER.state = USB_ACTIVE;
+    h_advance(500);
+    h_usb_detach();
+    USB_DRIVER.state = USB_SUSPENDED;
+    USB_DRIVER.status = 2u;
+    h_advance(1000);
+    CHECK_EQ(bluetooth_is_connected(), true);
+    h_reset_host_state(1);
+    h_host_text_len[1] = 0;
+    h_host_text[1][0] = '\0';
+    return 0;
+}
+
+// The wake key goes through the board hook first, then into the report.
+static void h_wake_tap(uint8_t keycode) {
+    snowfox_radio_keypress();
+    h_tap_key(keycode);
+}
+
+// RECORDED: after the cable is pulled the board reads VBUS present and the bus
+// suspended, exactly like a sleeping computer. Every key must still reach the
+// Bluetooth host, or letters vanish at the start of words.
+static int scenario_unplugged_looks_asleep_loses_no_key(void) {
+    CHECK(h_sleeping_pc_with_bluetooth() == 0);
+    const uint32_t wakes = h_wake_calls;
+    static const uint8_t word[] = {KC_T, KC_H, KC_E, KC_Q, KC_B};
+    for (size_t i = 0; i < sizeof(word); ++i) {
+        USB_DRIVER.state = USB_SUSPENDED;
+        h_advance(100);
+        h_wake_tap(word[i]);
+        CHECK_EQ(bluetooth_is_connected(), true);
+        h_advance(100);
+    }
+    CHECK_STR(h_host_text[1], "theqb");
+    CHECK_EQ(h_wake_calls, wakes); // a linked keyboard never signals a resume
+    return 0;
+}
+
+// Board model, from the key recorder: with the cable out VBUS still reads
+// present, the driver reads active or suspended and can flip between them, the
+// frame number stops apart from stray jumps, and a resume signal leaves the
+// driver active.
+enum h_cable_state { H_CABLE_IN, H_CABLE_OUT_ACTIVE, H_CABLE_OUT_SUSPENDED, H_CABLE_OUT_FLICKER };
+static enum h_cable_state h_cable;
+
+static void h_cable_tick(void) {
+    if (!h_board_cable) {
+        return;
+    }
+    if (h_cable == H_CABLE_IN) {
+        h_lpc_usb.INFO = (h_lpc_usb.INFO + 1) & 0x7FF;
+        return;
+    }
+    if (h_clock_ms % 97 == 0) {
+        h_lpc_usb.INFO = (h_lpc_usb.INFO + 1 + h_clock_ms % 613) & 0x7FF;
+    }
+    if (h_cable == H_CABLE_OUT_FLICKER && h_clock_ms % 150 == 0) {
+        USB_DRIVER.state = USB_DRIVER.state == USB_ACTIVE ? USB_SUSPENDED : USB_ACTIVE;
+    }
+}
+
+static void h_plug(enum h_cable_state cable) {
+    h_cable          = cable;
+    h_usb_data_connected = cable == H_CABLE_IN; // only then does the computer hear
+    USB_DRIVER.state = cable == H_CABLE_OUT_SUSPENDED ? USB_SUSPENDED : USB_ACTIVE;
+    h_advance(500);
+}
+
+// A sentence with rolled keys, short pauses and a long one.
+static int h_type_all(int slot) {
+    static const uint8_t keys[] = {KC_T, KC_H, KC_E, KC_Q, KC_U, KC_I, KC_C, KC_K, KC_B, KC_F, KC_J, KC_Z};
+    h_reset_host_state(slot);
+    h_host_text_len[slot] = 0;
+    h_host_text[slot][0]  = '\0';
+    for (size_t i = 0; i < sizeof(keys); ++i) {
+        h_advance(i % 4 ? 60 : 1200);
+        snowfox_radio_keypress();
+        h_tap_key(keys[i]);
+    }
+    h_advance(200);
+    CHECK_STR(h_host_text[slot], "thequickbfjz");
+    return 0;
+}
+
+static int h_unplug_cycles(enum h_cable_state out) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_board_cable       = true;
+    h_usb_power_present = true; // never reads absent on this board
+    USB_DRIVER.status   = 2u;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        h_plug(H_CABLE_IN);
+        CHECK(h_type_all(0) == 0);
+        h_plug(out);
+        CHECK(h_type_all(1) == 0);
+    }
+    return 0;
+}
+
+// RECORDED: cable out as the key recorder saw it (active).
+static int scenario_board_unplug_reads_active(void) { return h_unplug_cycles(H_CABLE_OUT_ACTIVE); }
+// RECORDED: cable out as the key recorder saw it (suspended).
+static int scenario_board_unplug_reads_suspended(void) { return h_unplug_cycles(H_CABLE_OUT_SUSPENDED); }
+// RECORDED: cable out as the key recorder saw it (flickers).
+static int scenario_board_unplug_flickers(void) { return h_unplug_cycles(H_CABLE_OUT_FLICKER); }
+
+// SYNTHETIC: a macro presses a key and then pauses, inside one key event.
+static int scenario_macro_pause_after_first_key(void) {
+    CHECK(h_boot_connected(1, 0, 1u << SNOWFOX_WINDOWS) == 0);
+    h_advance(200);
+    const size_t mark = h_tx_count;
+    h_key_press(KC_A);
+    snowfox_radio_flush();
+    CHECK_EQ(h_tx_count, mark + 1);
+    return 0;
+}
+
 // SYNTHETIC: USB suspend detection and the 250 ms wake rate limit across a
 // 16-bit timer wrap; status bit 2 is required; explicit BT or no VBUS disables.
 static int scenario_suspend_wake_and_keypress(void) {
@@ -3906,6 +4135,9 @@ static const h_scenario_t h_scenarios[] = {
     {"slot_reply_truncated_and_malformed", scenario_slot_reply_truncated_and_malformed, true},
     {"uart_backpressure_all_or_nothing", scenario_uart_backpressure_all_or_nothing, true},
     {"queue_saturation_resync_neutral_latest", scenario_queue_saturation_resync_neutral_latest, true},
+    {"macro_burst_reaches_host", scenario_macro_burst_reaches_host, true},
+    {"macro_delay_keeps_its_place", scenario_macro_delay_keeps_its_place, true},
+    {"macro_burst_stalled_uart_is_bounded", scenario_macro_burst_stalled_uart_is_bounded, true},
     {"reports_keyboard_consumer_system_and_repeat", scenario_reports_keyboard_consumer_system_and_repeat, true},
     {"reconnect_sync_held_modifier_release", scenario_reconnect_sync_held_modifier_release, true},
     {"reconnect_sync_backpressure", scenario_reconnect_sync_backpressure, true},
@@ -3929,6 +4161,11 @@ static const h_scenario_t h_scenarios[] = {
     {"rollover_32bit_boot_and_feedback", scenario_rollover_32bit_boot_and_feedback, true},
     {"rollover_16bit_hold_sync_wrap", scenario_rollover_16bit_hold_sync_wrap, true},
     {"suspend_wake_and_keypress", scenario_suspend_wake_and_keypress, true},
+    {"macro_pause_after_first_key", scenario_macro_pause_after_first_key, true},
+    {"board_unplug_reads_active", scenario_board_unplug_reads_active, true},
+    {"board_unplug_reads_suspended", scenario_board_unplug_reads_suspended, true},
+    {"board_unplug_flickers", scenario_board_unplug_flickers, true},
+    {"unplugged_looks_asleep_loses_no_key", scenario_unplugged_looks_asleep_loses_no_key, true},
     {"matrix_scan_gpio", scenario_matrix_scan_gpio, true},
     {"bt_6kro_and_usb_rollover", scenario_bt_6kro_and_usb_rollover, true},
     {"doc_v078_v079_stale_report_release", scenario_doc_v078_v079_stale_report_release, true},

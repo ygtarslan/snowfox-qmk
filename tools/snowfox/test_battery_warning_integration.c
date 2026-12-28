@@ -85,8 +85,6 @@ static bool usb_traffic;
 static bool fn_held;
 static bool frow_held;
 static bool caps_led;
-static bool synthetic_fn_isolation;
-static uint32_t fn_isolation_calls;
 static snowfox_radio_light_t radio_signal = RADIO_LIGHT_OFF;
 static uint8_t radio_active_slot = 1;
 static bool radio_switching_host;
@@ -136,12 +134,6 @@ uint32_t last_matrix_activity_elapsed(void) { return now_ms - last_activity_ms; 
 void wait_ms(uint32_t ms) { wait_ms_total += ms; }
 bool layer_state_is(uint8_t layer) {
     if (layer == SNOWFOX_FN) {
-        if (synthetic_fn_isolation) {
-            ++fn_isolation_calls;
-            // 1: show_profile marker visibility, 2: radio selected-light arg,
-            // 3: warning eligibility. Only the synthetic isolation uses this.
-            return fn_isolation_calls == 3;
-        }
         return fn_held;
     }
     if (layer == SNOWFOX_F_ROW) return frow_held;
@@ -170,6 +162,7 @@ void rgb_matrix_update_pwm_buffers(void) { ++pwm_calls; }
 void rgb_matrix_set_suspend_state(bool suspend) { rgb_suspend_state = suspend; }
 bool rgb_matrix_get_suspend_state(void) { return rgb_suspend_state; }
 bool rgb_matrix_is_enabled(void) { return rgb_enabled; }
+uint8_t rgb_matrix_get_val(void) { return 255; }
 
 // Lighting driver sinks (sled1734x.c is SPI hardware code, not compiled).
 void snowfox_lighting_idle(void) { ++lighting_idle_calls; }
@@ -178,6 +171,8 @@ uint32_t snowfox_lighting_load(void) { return lighting_load; }
 // This suite stubs the SPI driver; keep its indicator flush expectations
 // identical to the unconditional pre-cache requests.
 bool snowfox_lighting_flush_pending(void) { return true; }
+void snowfox_lighting_set_base_level(uint8_t level) { (void)level; }
+void snowfox_lighting_set_cue_scale(uint8_t scale) { (void)scale; }
 void snowfox_lighting_set_indicator(snowfox_indicator_t slot, uint8_t index, uint8_t red, uint8_t green, uint8_t blue) {
     if (!indicator_slot_allowed((unsigned)slot) || !indicator_index_allowed(index)) {
         ++invalid_indicator_writes;
@@ -245,6 +240,9 @@ void palSetLineMode(ioline_t line, uint32_t mode) {
 // Board sources under test
 // ---------------------------------------------------------------------------
 
+// The real QMK lightness table the board build links.
+#define USE_CIE1931_CURVE
+#include "../../quantum/led_tables.c"
 #include "../../keyboards/kemove/snowfox/v1_5/battery.c"
 #include "../../keyboards/kemove/snowfox/v1_5/indicators.c"
 
@@ -919,6 +917,7 @@ static void scenario_profile_markers_and_locks(void) {
     // Windows profile marker (Fn held, Windows default layer): W key = LED 16.
     default_layer_state = (layer_state_t)1u << SNOWFOX_WINDOWS;
     fn_held = true;
+    snowfox_lighting_show_status(); // as pressing Q or W does, without the 250 ms wait
     tick();
     assert(slots[SNOWFOX_INDICATOR_PROFILE_WINDOWS].index == EXPECTED_LED_PROFILE_WINDOWS);
     assert(slots[SNOWFOX_INDICATOR_PROFILE_WINDOWS].red == 0);
@@ -938,6 +937,7 @@ static void scenario_profile_markers_and_locks(void) {
     // Mac profile marker: Q key = LED 15.
     default_layer_state = (layer_state_t)1u << SNOWFOX_MAC;
     fn_held = true;
+    snowfox_lighting_show_status();
     tick();
     assert(slots[SNOWFOX_INDICATOR_PROFILE_MAC].index == EXPECTED_LED_PROFILE_MAC);
     assert(slots[SNOWFOX_INDICATOR_PROFILE_MAC].red == 156);
@@ -1062,6 +1062,8 @@ static void scenario_host_switch_and_profile_feedback(void) {
     poke();
     tick();
     assert(now_ms == due + 501);
+    assert(!rgb_suspend_state); // fading out
+    advance_dark_active_ms(300);
     assert(rgb_suspend_state);
     assert(lighting_suspend_calls == suspends_before + 1);
     assert(!warning_lit());
@@ -1143,6 +1145,7 @@ static void scenario_host_switch_and_profile_feedback(void) {
     advance_dark_active_to(due - 200);
     default_layer_state = (layer_state_t)1u << SNOWFOX_MAC;
     fn_held = true;
+    snowfox_lighting_show_status(); // as pressing Q or W does, without the 250 ms wait
     poke();
     tick();
     assert(now_ms == due - 199);
@@ -1231,6 +1234,8 @@ static void scenario_row7_held_across_idle_deadline(void) {
         assert(!warning_lit());
     }
     assert(now_ms == idle_after_release);
+    assert(!rgb_suspend_state); // the 600 ms idle fade starts here
+    advance_dark_to(idle_after_release + 600);
     assert(rgb_suspend_state);
     assert(!warning_lit());
     poke();
@@ -1247,7 +1252,7 @@ static void scenario_row7_held_across_idle_deadline(void) {
     assert(low_battery()->index == NO_LED);
 }
 
-static void scenario_synthetic_fn_isolation(void) {
+static void scenario_fn_term_isolation(void) {
     const uint32_t start = start_qualified_one_bar_warning();
     finish_one_bar_pulse();
     const uint32_t due = start + LOW_REPEAT_MS;
@@ -1255,20 +1260,15 @@ static void scenario_synthetic_fn_isolation(void) {
     assert(now_ms == due - 1);
     assert(!warning_lit());
 
-    // Synthetic isolation (not a physically reachable state): Fn held always
-    // raises the visible profile marker, which already sets profile_visible
-    // and would mask the separate !layer_state_is(SNOWFOX_FN) warning term.
-    // Here the fake returns false for the marker and radio queries and true
-    // only for the third Fn query (warning eligibility).
-    synthetic_fn_isolation = true;
-    fn_isolation_calls = 0;
-    fn_held = false;
+    // Fn has just been pressed: the status marker is still quiet, so only the
+    // warning's own Fn term can keep it dark.
+    fn_held = true;
     poke();
     tick(); // now == due; without the Fn term the warning would start here
     assert(!warning_lit());
-    assert(fn_isolation_calls == 3);
-    synthetic_fn_isolation = false;
-    fn_isolation_calls = 0;
+    assert(slots[SNOWFOX_INDICATOR_PROFILE_WINDOWS].index == NO_LED);
+    assert(slots[SNOWFOX_INDICATOR_PROFILE_MAC].index == NO_LED);
+    fn_held = false;
 
     // Normal behavior without Fn restores the warning on physical 1.
     poke();
@@ -1492,7 +1492,7 @@ static void scenario_gauge_pending_and_unavailable(void) {
     tick();
     const uint32_t idle_cycle_at = now_ms;
     last_activity_ms = now_ms - RGB_IDLE_DEFAULT_MS - 1;
-    tick();
+    advance_ms(601);
     assert(rgb_suspend_state);
     const uint32_t pwm_idle = pwm_calls;
     snowfox_battery_hold(true, false);
@@ -1551,7 +1551,7 @@ int main(void) {
     advance_to(45013); // elapsed 512: peak
     assert(low_battery()->red == 127);
     advance_to(45269); // elapsed 768: mirrored fall
-    assert(low_battery()->red == 64);
+    assert(low_battery()->red == 24); // half of CIE1931[ease(128)] = 48
     advance_to(45525); // elapsed 1024: pulse over, the base return starts (C4)
     assert(!warning_lit() && warning_returning());
     assert(low_battery()->background < 32);
@@ -1583,6 +1583,7 @@ int main(void) {
     assert(now_ms == 180251 && warning_lit()); // one-bar repeat: exactly 120 s
     advance_to(180500);
     fn_held = true; // Fn also raises the Windows profile marker on W (LED 16)
+    snowfox_lighting_show_status(); // as pressing Q or W does, without the 250 ms wait
     tick();
     assert(!warning_lit()); // interrupted mid-rise
     assert(slots[SNOWFOX_INDICATOR_PROFILE_WINDOWS].index == EXPECTED_LED_PROFILE_WINDOWS);
@@ -1671,6 +1672,8 @@ int main(void) {
     advance_dark_to(680000);
     radio_usb_suspended = true;
     tick();
+    assert(!rgb_suspend_state); // the background fades out first
+    advance_ms(300);
     assert(rgb_suspend_state); // rgb sleep state follows usb sleep
     advance_dark_to(800000); // covers the 790,541 due boundary
     radio_usb_suspended = false;
@@ -1717,7 +1720,7 @@ int main(void) {
     scenario_radio_destinations();
     scenario_host_switch_and_profile_feedback();
     scenario_row7_held_across_idle_deadline();
-    scenario_synthetic_fn_isolation();
+    scenario_fn_term_isolation();
     scenario_gauge_pending_and_unavailable();
 
     // Final state: every indicator slot released, no forbidden write of any

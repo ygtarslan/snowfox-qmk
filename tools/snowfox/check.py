@@ -146,6 +146,13 @@ def git_state(root):
                           "patches": patches}}
 
 
+def patch_failures(patches):
+    """A build made without a required dependency patch is not evidence."""
+    return [{"code": "dependency-patch",
+             "message": f"{name} is {state}; apply it to {SUBMODULE} before building"}
+            for name, state in patches.items() if state != "applied"]
+
+
 def make_command(toolchain, root, keymap, build_dir):
     spec = TARGETS[keymap]
     # QMK's make helpers do not quote paths; keep BUILD_DIR relative to the
@@ -618,6 +625,8 @@ def main(argv=None):
                                   "versions": tool_versions(toolchain, root),
                                   "toolchain": {key: str(value)
                                                 for key, value in toolchain.items()}}
+        results["failures"].extend(
+            patch_failures(results["environment"]["git"]["submodule"]["patches"]))
         budget = load_budget(root)
         results["budget"] = {"path": str(root / "tools" / "snowfox" / "budget.json"),
                              "version": budget["version"],

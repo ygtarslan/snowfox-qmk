@@ -700,3 +700,80 @@ measurement of peak stack use.
 Hardware acceptance remains open for the new lighting and battery cues,
 Windows and Bluetooth wake, the full host-switching matrix, and VIA settings
 restore. Use the v0.9.8 release page for the published firmware downloads.
+
+## Safety and lighting pass after v0.10.0-rc.1
+
+USB version 0.9.9, VIA firmware version 3. Every item below has a native or
+Python test. It was flashed on 2026-12-27 with two equal readbacks and the saved
+settings unchanged; the behaviour below still needs a check on the board.
+
+Typing and safety:
+
+- Long VIA macros no longer drop over Bluetooth. A full report queue now sends
+  its oldest report, paced at 4 ms, before accepting the next one.
+- A USB send timeout no longer lets the late completion of the old transfer
+  discard the newest report (opt-in with `USB_IN_TRACKED_TRANSFERS`).
+- LPC USB interrupt handling: SETUP is an endpoint zero event, only handled
+  flags are acknowledged, and a bus reset drops stale endpoint flags.
+- Removed again: holding Bluetooth while a sleeping USB computer wakes. On this
+  board an unplugged cable reads the same as a sleeping computer (VBUS stays
+  present), so the hold dropped letters and could leave USB looking connected.
+- Cmd+Option+Esc and Ctrl+Shift+Esc send Escape.
+- Remapping a held Fn key cannot latch the Fn layer.
+- Update mode (Fn+B) needs a one second hold and release. Factory reset is
+  unchanged at three seconds.
+- A fault restarts the board (`_unhandled_exception`) instead of hanging it.
+- A damaged or newer keyboard settings word no longer re-runs the layer
+  migration on an already migrated keymap.
+- Classic gains Caps Lock on Fn+] and Mac/Windows on Fn+Q/W.
+
+Lights: cues blend from the live background, envelopes follow the CIE curve,
+idle and USB sleep fade out and wake fades in, held Fn status waits 250 ms,
+held risky actions glow and blink when armed, the USB sweep is white and plays
+only on a new connection, the F-row pulse starts at its peak, the wired gauge
+keeps a dim floor, Win/Cmd lock has a light, lock lights rest with the
+backlight, update mode leaves only B lit, and VIA can match indicator
+brightness to the backlight.
+
+Build: `LTO_ENABLE` fits the image. USB, descriptor and LED layout objects stay
+out of LTO so the image checkers can inspect them.
+
+## Speed, battery and freeze restart pass
+
+Found on the board on 2026-12-28: after unplugging, VBUS still reads present and
+the driver can read suspended or active. The removed sleeping-computer hold
+rejected keys then, and its wake signal could leave the driver active. USB now
+counts as connected only while frames keep pace with the clock.
+With that build, the owner typed a full test sentence over Bluetooth without a
+lost letter, before and after three cable unplugs.
+
+USB version 1.0.0. Flashed on 2026-12-27 with two equal readbacks and the saved
+settings unchanged. With the watchdog armed, update mode stayed up for 20
+seconds. The rest still needs a check on the board.
+
+- A press is reported at once (`asym_eager_defer_pk`). The old global 5 ms
+  settle is gone; a release still waits for 5 ms of quiet on that key. Watch for
+  doubled letters on the board. Removing `DEBOUNCE_TYPE` in `rules.mk` restores
+  the old behaviour.
+- On battery, one second after the last key change, each main loop waits 1 ms so
+  the core can sleep. The saving has not been measured.
+- A watchdog restarts a frozen board after about four seconds. The main loop,
+  EEPROM writes, VIA requests, the fault recovery loop and macro delays feed it.
+  A loop that keeps running those paths without doing useful work is not caught.
+- `send_string_wait_ms()` is a new weak hook in `quantum/send_string`. It calls
+  `wait_ms()` by default, so other keyboards behave as before. The board needs it
+  because a macro may pause longer than the watchdog allows. It can be removed
+  if QMK gains an equivalent hook.
+
+Check on the board before relying on it: hold Fn+B into update mode and wait ten
+seconds (it must stay in `FEED:6969`); play a macro with a delay over five
+seconds; do a factory reset.
+
+Fixed after an adversarial review: settings writes
+no longer read as a pulled cable (lost clock ticks), the battery nap now keys off
+a live computer instead of VBUS, and a macro pause over Bluetooth sends the keys
+queued before it first.
+
+Owner report, 2026-12-28: one key press over Bluetooth woke the sleeping Mac. The owner also ran `board_check.py` on the flashed build and it passed. A 2,877 byte macro write over VIA returned every reply and left the
+macros as before. A real freeze restart, the battery nap saving and a macro
+pause over Bluetooth remain unchecked.

@@ -146,6 +146,10 @@ __attribute__((weak)) const uint8_t ascii_to_keycode_lut[128] PROGMEM = {
 // Note: we bit-pack in "reverse" order to optimize loading
 #define PGM_LOADBIT(mem, pos) ((pgm_read_byte(&((mem)[(pos) / 8])) >> ((pos) % 8)) & 0x01)
 
+__attribute__((weak)) void send_string_wait_ms(uint32_t ms) {
+    wait_ms(ms);
+}
+
 void send_string(const char *string) {
     send_string_with_delay(string, TAP_CODE_DELAY);
 }
@@ -180,10 +184,10 @@ void send_string_with_delay_impl(char (*getter)(void *), void *arg, uint8_t inte
                     ascii_code = getter(arg);
                 }
 
-                wait_ms(ms);
+                send_string_wait_ms(ms);
             }
 
-            wait_ms(interval);
+            send_string_wait_ms(interval);
 
             // if we had a delay that terminated with a null, we're done
             if (ascii_code == 0) break;
@@ -228,30 +232,30 @@ void send_char_with_delay(char ascii_code, uint8_t interval) {
 
     if (is_shifted) {
         register_code(KC_LEFT_SHIFT);
-        wait_ms(interval);
+        send_string_wait_ms(interval);
     }
 
     if (is_altgred) {
         register_code(KC_RIGHT_ALT);
-        wait_ms(interval);
+        send_string_wait_ms(interval);
     }
 
     tap_code_delay(keycode, interval);
-    wait_ms(interval);
+    send_string_wait_ms(interval);
 
     if (is_altgred) {
         unregister_code(KC_RIGHT_ALT);
-        wait_ms(interval);
+        send_string_wait_ms(interval);
     }
 
     if (is_shifted) {
         unregister_code(KC_LEFT_SHIFT);
-        wait_ms(interval);
+        send_string_wait_ms(interval);
     }
 
     if (is_dead) {
         tap_code(KC_SPACE);
-        wait_ms(interval);
+        send_string_wait_ms(interval);
     }
 }
 
